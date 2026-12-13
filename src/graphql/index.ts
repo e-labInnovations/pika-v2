@@ -10,6 +10,7 @@ import { duplicateQueries } from './duplicates'
 import { searchQueries } from './search'
 import { categoryReviewQueries } from './categoryReview'
 import { personStatementQueries } from './personStatement'
+import { yearWrapQueries } from './yearWrap'
 
 export const graphQLQueries = () => ({
   ...currencyQueries(),
@@ -21,6 +22,7 @@ export const graphQLQueries = () => ({
   ...searchQueries(),
   ...categoryReviewQueries(),
   ...personStatementQueries(),
+  ...yearWrapQueries(),
 })
 
 export const graphQLMutations = () => ({
