@@ -33,6 +33,7 @@ export async function TxDetail({ id }: { id: string }) {
   const acc = rel(tx.account)
   const to = rel(tx.toAccount)
   const person = rel(tx.person)
+  const payer = rel(tx.paidBy)
   const tags = (tx.tags ?? []).map(rel).filter((x): x is Rel => !!x)
   const files = (tx.attachments ?? []).filter((m): m is Media => typeof m === 'object' && !!m)
   const links = [
@@ -58,6 +59,7 @@ export async function TxDetail({ id }: { id: string }) {
         date: localInputValue(tx.date, tz),
         category: idOf(tx.category),
         account: idOf(tx.account),
+        paidBy: idOf(tx.paidBy),
         person: idOf(tx.person),
         tags: (tx.tags ?? []).map(idOf).filter((x): x is string => !!x),
         shares: (tx.shares ?? []).map((x) => ({ person: idOf(x.person) ?? '', amount: Number(x.amount).toFixed(2) })),
@@ -77,7 +79,9 @@ export async function TxDetail({ id }: { id: string }) {
       <div className="divide-y rounded-2xl border bg-background/40 px-4">
         {row('Type', <span className="capitalize">{tx.type}</span>)}
         {cat && row('Category', cat.name)}
-        {row('Account', to ? `${acc?.name ?? '?'} → ${to.name}` : (acc?.name ?? '—'))}
+        {payer
+          ? row('Paid by', <Link href={`/app/people/${payer.id}`} className="text-primary hover:underline">{payer.name}</Link>)
+          : row('Account', to ? `${acc?.name ?? '?'} → ${to.name}` : (acc?.name ?? '—'))}
         {person && row('Person', <Link href={`/app/people/${person.id}`} className="text-primary hover:underline">{person.name}</Link>)}
         {tags.length > 0 && row('Tags', <span className="flex flex-wrap justify-end gap-1">{tags.map((g) => <span key={g.id} className="rounded-full px-2 py-0.5 text-xs" style={{ background: g.bgColor || 'var(--muted)', color: g.color || 'inherit' }}>{g.name}</span>)}</span>)}
         {tx.source && row('Source', <span className="capitalize">{tx.source}</span>)}

@@ -15,6 +15,7 @@ type ParsedTransaction = {
   account?: ResolvedEntity | null
   toAccount?: ResolvedEntity | null
   person?: ResolvedEntity | null
+  paidBy?: ResolvedEntity | null
   tags?: ResolvedEntity[]
   note?: string
 }
@@ -138,7 +139,8 @@ export function AITransactionPanel() {
     if (result.type)           fields.push({ path: 'type',      value: result.type })
     if (result.date)           fields.push({ path: 'date',      value: payloadDate(result.date) })
     if (result.category?.id)   fields.push({ path: 'category',  value: result.category.id })
-    if (result.account?.id)    fields.push({ path: 'account',   value: result.account.id })
+    if (result.paidBy?.id)     fields.push({ path: 'paidBy',    value: result.paidBy.id })
+    else if (result.account?.id) fields.push({ path: 'account', value: result.account.id })
     if (result.toAccount?.id)  fields.push({ path: 'toAccount', value: result.toAccount.id })
     if (result.person?.id)     fields.push({ path: 'person',    value: result.person.id })
     if (result.note)           fields.push({ path: 'note',      value: result.note })
@@ -357,6 +359,7 @@ export function AITransactionPanel() {
                   <ResultRow label="Account"   value={result.account?.name} />
                   <ResultRow label="To Acct"   value={result.toAccount?.name} />
                   <ResultRow label="Person"    value={result.person?.name} />
+                  <ResultRow label="Paid by"   value={result.paidBy?.name} />
                   <ResultRow label="Tags"      value={result.tags?.map(t => t.name)} />
                   <ResultRow label="Note"      value={result.note} />
                 </div>

@@ -17,6 +17,8 @@ export type EditValues = {
   date: string
   category: string | null
   account: string | null
+  /** The friend who paid this expense, if one did. */
+  paidBy: string | null
   person: string | null
   tags: string[]
   shares: { person: string; amount: string }[]
@@ -50,6 +52,8 @@ export function EditTxForm({
   const [category, setCategory] = React.useState<string[]>(values.category ? [values.category] : [])
   const [account, setAccount] = React.useState<string[]>(values.account ? [values.account] : [])
   const [person, setPerson] = React.useState<string[]>(values.person ? [values.person] : [])
+  const [paidBy, setPaidBy] = React.useState<string[]>(values.paidBy ? [values.paidBy] : [])
+  const friendPaid = paidBy.length > 0
   const [tags, setTags] = React.useState<string[]>(values.tags)
   const [amount, setAmount] = React.useState(values.amount)
   const [shares, setShares] = React.useState<ShareRow[]>(values.shares)
@@ -78,6 +82,21 @@ export function EditTxForm({
           <Picker name="category" kind="category" items={catItems} value={category} onChange={setCategory} />
         </div>
       )}
+      {values.type === 'expense' && (
+        <div className="grid gap-1 text-xs text-muted-foreground">
+          Paid by
+          <Picker name="paidBy" kind="person" items={offer(lists.people, [values.paidBy])} value={paidBy} onChange={setPaidBy} placeholder="Me" allowNone />
+          {friendPaid && <span>Amount = your part. You'll owe them this; no account is used.</span>}
+        </div>
+      )}
+      {friendPaid ? (
+        <>
+          {/* A friend-paid expense has no person or split: clear them on save */}
+          <input type="hidden" name="person" value="" />
+          <input type="hidden" name="shares_present" value="1" />
+        </>
+      ) : (
+      <>
       <div className="grid grid-cols-2 gap-3">
         <div className="grid min-w-0 gap-1 text-xs text-muted-foreground">
           Account
@@ -92,6 +111,8 @@ export function EditTxForm({
       </div>
       {values.type === 'expense' && (
         <SharesEditor people={offer(lists.people, values.shares.map((x) => x.person))} total={Number(amount) || 0} value={shares} onChange={setShares} />
+      )}
+      </>
       )}
       <div className="grid gap-1 text-xs text-muted-foreground">
         Tags

@@ -33,6 +33,7 @@ export function TxTable({ docs, tz, currency }: { docs: Transaction[]; tz: strin
             const acc = rel(t.account)
             const to = rel(t.toAccount)
             const person = rel(t.person)
+            const payer = rel(t.paidBy)
             const tags = (Array.isArray(t.tags) ? t.tags : []).map(rel).filter((x): x is Rel => !!x)
             const cell = 'block px-4 py-3'
             return (
@@ -62,7 +63,7 @@ export function TxTable({ docs, tz, currency }: { docs: Transaction[]; tz: strin
                 </td>
                 <td><Link href={href} className={cn(cell, 'truncate')}>{person?.name ?? '—'}</Link></td>
                 <td>
-                  <Link href={href} className={cn(cell, 'truncate')}>{to ? `${acc?.name ?? '?'} → ${to.name}` : (acc?.name ?? '—')}</Link>
+                  <Link href={href} className={cn(cell, 'truncate')}>{payer ? `Paid by ${payer.name}` : to ? `${acc?.name ?? '?'} → ${to.name}` : (acc?.name ?? '—')}</Link>
                 </td>
                 <td className={cn('text-right font-semibold whitespace-nowrap tabular-nums', amountClass(t.type))}>
                   <Link href={href} className={cell}>{formatSigned(Number(t.amount), t.type, currency)}</Link>

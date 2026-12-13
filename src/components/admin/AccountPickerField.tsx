@@ -29,7 +29,8 @@ export function AccountPickerField({ field, path, validate, label }: AccountPick
   const [search, setSearch] = useState('')
 
   const displayLabel = label || field?.label || 'Account'
-  const isRequired = field?.required
+  // The account field is shown only when no friend paid, and then it is required
+  const isRequired = field?.required || path === 'account'
 
   useEffect(() => {
     fetch('/api/accounts?limit=200&depth=0')

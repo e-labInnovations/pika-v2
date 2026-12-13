@@ -50,6 +50,8 @@ function AddPanel({ onClose }: { onClose: () => void }) {
   const [account, setAccount] = React.useState<string[]>([])
   const [toAccount, setToAccount] = React.useState<string[]>([])
   const [person, setPerson] = React.useState<string[]>([])
+  // A friend who paid this expense for you: no account, person or split then.
+  const [paidBy, setPaidBy] = React.useState<string[]>([])
   const [tags, setTags] = React.useState<string[]>([])
   const [amount, setAmount] = React.useState('')
   const [shares, setShares] = React.useState<ShareRow[]>([])
@@ -69,6 +71,7 @@ function AddPanel({ onClose }: { onClose: () => void }) {
     if (p.account) setAccount([p.account])
     setToAccount(p.toAccount ? [p.toAccount] : [])
     setPerson(p.person ? [p.person] : [])
+    setPaidBy(p.paidBy ? [p.paidBy] : [])
     setTags(p.tags)
     setShares(p.shares)
     if (p.note) setNote(p.note)
@@ -122,6 +125,7 @@ function AddPanel({ onClose }: { onClose: () => void }) {
                   onClick={() => {
                     setType(t)
                     setCategory([])
+                    if (t !== 'expense') setPaidBy([])
                   }}
                   className={cn(
                     'h-9 rounded-lg text-sm font-medium capitalize',
@@ -150,6 +154,14 @@ function AddPanel({ onClose }: { onClose: () => void }) {
               Category
               <Picker name="category" kind="category" items={typeCats} value={category} onChange={setCategory} placeholder="Choose a category" />
             </div>
+            {type === 'expense' && (
+              <div className="grid gap-1 text-xs text-muted-foreground">
+                Paid by
+                <Picker name="paidBy" kind="person" items={lists.people} value={paidBy} onChange={setPaidBy} placeholder="Me" allowNone />
+                {paidBy.length > 0 && <span>Amount = your part. You'll owe them this; no account is used.</span>}
+              </div>
+            )}
+            {paidBy.length === 0 && (
             <div className="grid grid-cols-2 gap-3">
               <div className="grid min-w-0 gap-1 text-xs text-muted-foreground">
                 {type === 'transfer' ? 'From account' : 'Account'}
@@ -167,7 +179,8 @@ function AddPanel({ onClose }: { onClose: () => void }) {
                 </div>
               )}
             </div>
-            {type === 'expense' && <SharesEditor key={fillKey} people={lists.people} total={Number(amount) || 0} value={shares} onChange={setShares} />}
+            )}
+            {type === 'expense' && paidBy.length === 0 && <SharesEditor key={fillKey} people={lists.people} total={Number(amount) || 0} value={shares} onChange={setShares} />}
             {lists.tags.length > 0 && (
               <div className="grid gap-1 text-xs text-muted-foreground">
                 Tags
