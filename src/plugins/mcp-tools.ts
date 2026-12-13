@@ -38,11 +38,15 @@ const txFields = {
   amount: z.number().positive().describe('Positive amount in the user\'s currency.'),
   date: z.string().describe(DATE),
   type: z.enum(['expense', 'income', 'transfer']),
-  account: z.string().describe(NAME('Account')),
+  account: z.string().optional().describe(`${NAME('Account')} Required unless paid_by is given.`),
+  paid_by: z
+    .string()
+    .optional()
+    .describe('Expenses only: the person who paid this FOR the user (e.g. "Rony paid for my lunch"). No account is used; the user now owes them. Leave account empty.'),
   to_account: z.string().optional().describe('Transfers only: destination account name.'),
   category: z.string().describe(`${NAME('Category')} Must match the type; "Parent > Child" is accepted.`),
   tags: z.array(z.string()).optional().describe('Tag names.'),
-  person: z.string().optional().describe('Person name: who was paid / who paid.'),
+  person: z.string().optional().describe('Person name: who was paid, or who paid you. For a friend who paid for the user, use paid_by instead.'),
   note: z.string().optional(),
   shares: z
     .array(z.object({ person: z.string().describe('Person name.'), amount: z.number().positive() }))
@@ -89,7 +93,7 @@ export const pikaTools: PikaTool[] = [
   },
   {
     name: 'update_transactions',
-    description: `Change 1–${MAX_BATCH} transactions by id (from search_transactions). Only the fields given change. Names and LOCAL dates as in add_transactions; person: "" clears it.`,
+    description: `Change 1–${MAX_BATCH} transactions by id (from search_transactions). Only the fields given change. Names and LOCAL dates as in add_transactions; person: "" or paid_by: "" clears it.`,
     parameters: {
       transactions: z
         .array(
@@ -99,7 +103,8 @@ export const pikaTools: PikaTool[] = [
             amount: txFields.amount.optional(),
             date: txFields.date.optional(),
             type: txFields.type.optional(),
-            account: txFields.account.optional(),
+            account: txFields.account,
+            paid_by: txFields.paid_by,
             to_account: txFields.to_account,
             category: z.string().optional().describe(NAME('Category')),
             tags: txFields.tags,

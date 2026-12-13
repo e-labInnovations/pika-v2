@@ -73,6 +73,7 @@ export function contextForModel(ctx: Ctx, now = new Date()) {
     rules: [
       'Dates are local time: "YYYY-MM-DD" or "YYYY-MM-DD HH:mm". Do not convert to UTC.',
       'Use names (or ids) for account, category, tags and person. Categories accept "Parent > Child".',
+      'A friend who paid an expense for the user: set paid_by to that person and leave account empty.',
       'Amounts are positive numbers. Up to 50 transactions per add/update call.',
     ],
     accounts: active(ctx.accounts),

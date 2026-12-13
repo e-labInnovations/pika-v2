@@ -14,7 +14,10 @@ export type AddItem = {
   /** Local "YYYY-MM-DD" / "YYYY-MM-DD HH:mm", or ISO with Z/offset. */
   date: string
   type: TxType
-  account: string
+  /** Not needed when a friend paid (`paid_by`). */
+  account?: string | null
+  /** Friend who paid this expense for the user: no account is used, you owe them. */
+  paid_by?: string | null
   to_account?: string | null
   category: string
   tags?: string[]
@@ -47,7 +50,7 @@ const money = (v: unknown) => {
 }
 
 /** Turns names into ids, local times into UTC; collects every problem with the item. */
-function buildData(item: Partial<AddItem>, ctx: Ctx, base: { type?: TxType } = {}, partial = false) {
+export function buildData(item: Partial<AddItem>, ctx: Ctx, base: { type?: TxType } = {}, partial = false) {
   const r = makeResolver(ctx)
   const errors: string[] = []
   const data: Record<string, unknown> = {}
@@ -85,7 +88,9 @@ function buildData(item: Partial<AddItem>, ctx: Ctx, base: { type?: TxType } = {
     else data[key] = res.id
   }
   one(item.account, r.account, 'account')
-  if (!partial && item.account === undefined) errors.push('account is required.')
+  one(item.paid_by, r.person, 'paidBy')
+  if (!partial && !item.account && !item.paid_by) errors.push('account or paid_by is required.')
+  if (item.paid_by && type && type !== 'expense') errors.push('Only expenses can be paid by a friend.')
   if (item.category !== undefined) {
     if (!type) errors.push('type is needed to pick the category.')
     else one(item.category, (v) => r.category(v, type), 'category')
@@ -136,6 +141,7 @@ function describe(doc: Record<string, unknown>, ctx: Ctx) {
     category: cat ? `${cat.parent ? `${cat.parent} > ` : ''}${cat.name}` : null,
     account: name(ctx.accounts, doc.account),
     ...(doc.toAccount ? { to_account: name(ctx.accounts, doc.toAccount) } : {}),
+    ...(doc.paidBy ? { paid_by: name(ctx.people, doc.paidBy) } : {}),
     ...(doc.person ? { person: name(ctx.people, doc.person) } : {}),
     tags: (Array.isArray(doc.tags) ? doc.tags : []).map((t) => name(ctx.tags, t)).filter(Boolean),
     ...(Array.isArray(doc.shares) && doc.shares.length
