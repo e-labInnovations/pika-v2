@@ -22,11 +22,12 @@ export type PersonBalanceResult = {
   openShares: OpenShare[]
 }
 
-type BalanceTx = {
+export type BalanceTx = {
   id: string
   type: string
   amount: string | number
   date?: string | null
+  title?: string | null
 }
 
 /** One person's share of a shared expense (an entry in `transactions.shares`). */
@@ -166,10 +167,19 @@ export function computeOpenShares(shares: ShareEntry[], paybacks: SharePayback[]
  * See sumPersonBalance for the rules. Transfers are excluded — the person field is
  * hidden on transfer transactions.
  */
-export async function calculatePersonBalance(
-  payload: Payload,
-  personId: string,
-): Promise<PersonBalanceResult> {
+export type PersonLedger = {
+  /** Non-transfer transactions tagged with the person. */
+  tagged: BalanceTx[]
+  splitPaybackIds: Set<string>
+  sharePaybacks: SharePayback[]
+  shares: ShareEntry[]
+  paidFor: PaidForEntry[]
+  /** Every transaction involving the person, once. */
+  transactionIds: Set<string>
+}
+
+/** Everything the balance rules read for one person (see sumPersonBalance). */
+export async function loadPersonLedger(payload: Payload, personId: string): Promise<PersonLedger> {
   const all = { limit: 0, depth: 0, pagination: false } as const
   const [result, shared, paid] = await Promise.all([
     payload.find({
@@ -216,12 +226,25 @@ export async function calculatePersonBalance(
     amount: tx.amount,
     date: tx.date as string,
   }))
-  const ids = new Set([...result.docs, ...shared.docs, ...paid.docs].map((tx) => String(tx.id)))
-
   return {
-    ...sumPersonBalance(result.docs as BalanceTx[], splitPaybackIds, shares, paidFor),
-    totalTransactions: ids.size,
-    openShares: computeOpenShares(shares, sharePaybacks),
+    tagged: result.docs as BalanceTx[],
+    splitPaybackIds,
+    sharePaybacks,
+    shares,
+    paidFor,
+    transactionIds: new Set([...result.docs, ...shared.docs, ...paid.docs].map((tx) => String(tx.id))),
+  }
+}
+
+export async function calculatePersonBalance(
+  payload: Payload,
+  personId: string,
+): Promise<PersonBalanceResult> {
+  const l = await loadPersonLedger(payload, personId)
+  return {
+    ...sumPersonBalance(l.tagged, l.splitPaybackIds, l.shares, l.paidFor),
+    totalTransactions: l.transactionIds.size,
+    openShares: computeOpenShares(l.shares, l.sharePaybacks),
   }
 }
 

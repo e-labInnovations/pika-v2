@@ -9,6 +9,7 @@ import { recurringQueries } from './recurring'
 import { duplicateQueries } from './duplicates'
 import { searchQueries } from './search'
 import { categoryReviewQueries } from './categoryReview'
+import { personStatementQueries } from './personStatement'
 
 export const graphQLQueries = () => ({
   ...currencyQueries(),
@@ -19,6 +20,7 @@ export const graphQLQueries = () => ({
   ...duplicateQueries(),
   ...searchQueries(),
   ...categoryReviewQueries(),
+  ...personStatementQueries(),
 })
 
 export const graphQLMutations = () => ({
