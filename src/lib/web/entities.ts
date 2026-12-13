@@ -83,7 +83,7 @@ async function uses(payload: Payload, kind: EntityKind, id: string): Promise<num
     case 'categories':
       return (await count('transactions', { category: { equals: id } })) + (await count('budgets', { category: { equals: id } })) + (await count('categories', { parent: { equals: id } }))
     case 'people':
-      return count('transactions', { or: [{ person: { equals: id } }, { 'shares.person': { equals: id } }] })
+      return count('transactions', { or: [{ person: { equals: id } }, { 'shares.person': { equals: id } }, { paidBy: { equals: id } }] })
     case 'tags':
       return count('transactions', { tags: { in: [id] } })
   }

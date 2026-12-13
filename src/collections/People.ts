@@ -21,7 +21,7 @@ export const People: CollectionConfig = {
   },
   hooks: {
     beforeChange: [setUserOnCreate],
-    beforeDelete: [preventDeleteIfUsedInTransactions('person')],
+    beforeDelete: [preventDeleteIfUsedInTransactions('person', 'shares.person', 'paidBy')],
     afterRead: [
       async ({ doc, req }) => {
         if (!req?.payload || !doc?.id) return doc

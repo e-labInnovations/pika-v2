@@ -122,7 +122,7 @@ export function toWhere(q: TxQuery, ctx: { userId: string; timeZone: string; chi
     and.push({ category: { in: ids } })
   }
   if (q.tags.length) and.push({ tags: { in: q.tags } })
-  if (q.people.length) and.push({ or: [{ person: { in: q.people } }, { 'shares.person': { in: q.people } }] })
+  if (q.people.length) and.push({ or: [{ person: { in: q.people } }, { 'shares.person': { in: q.people } }, { paidBy: { in: q.people } }] })
   if (q.accounts.length) and.push({ or: [{ account: { in: q.accounts } }, { toAccount: { in: q.accounts } }] })
   if (q.from) and.push({ date: { greater_than_equal: startOf(q.from, tz).toISOString() } })
   if (q.to) and.push({ date: { less_than: startOf(nextDay(q.to), tz).toISOString() } })

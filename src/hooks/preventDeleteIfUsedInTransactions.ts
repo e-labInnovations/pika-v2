@@ -1,11 +1,12 @@
 import { APIError } from 'payload'
 import type { CollectionBeforeDeleteHook } from 'payload'
 
-export const preventDeleteIfUsedInTransactions = (field: string): CollectionBeforeDeleteHook =>
+/** Blocks the delete while any of these transaction fields points at the record. */
+export const preventDeleteIfUsedInTransactions = (...fields: string[]): CollectionBeforeDeleteHook =>
   async ({ id, req }) => {
     const result = await req.payload.find({
       collection: 'transactions',
-      where: { [field]: { equals: id } },
+      where: { or: fields.map((field) => ({ [field]: { equals: id } })) },
       limit: 1,
       depth: 0,
     })

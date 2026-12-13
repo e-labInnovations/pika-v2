@@ -297,7 +297,7 @@ export async function searchTransactions(payload: Payload, user: User, args: Sea
         { note: { contains: q } },
         ...(cats.length ? [{ category: { in: cats } }] : []),
         ...(tags.length ? [{ tags: { in: tags } }] : []),
-        ...(people.length ? [{ person: { in: people } }, { 'shares.person': { in: people } }] : []),
+        ...(people.length ? [{ person: { in: people } }, { 'shares.person': { in: people } }, { paidBy: { in: people } }] : []),
         ...(accounts.length ? [{ account: { in: accounts } }, { toAccount: { in: accounts } }] : []),
         ...(Number.isFinite(amount) ? [{ amountValue: { equals: amount } }] : []),
       ],
@@ -326,7 +326,7 @@ export async function searchTransactions(payload: Payload, user: User, args: Sea
   const tagIds = ids(args.tags, r.tag)
   if (tagIds.length) ands.push({ tags: { in: tagIds } })
   const personIds = ids(args.people, r.person)
-  if (personIds.length) ands.push({ or: [{ person: { in: personIds } }, { 'shares.person': { in: personIds } }] })
+  if (personIds.length) ands.push({ or: [{ person: { in: personIds } }, { 'shares.person': { in: personIds } }, { paidBy: { in: personIds } }] })
   const accountIds = ids(args.accounts, r.account)
   if (accountIds.length) ands.push({ or: [{ account: { in: accountIds } }, { toAccount: { in: accountIds } }] })
   try {

@@ -1,7 +1,7 @@
 import type { Payload } from 'payload'
 import { toLocalWhere } from '../search/searchSummary'
 
-const HEADER = ['Date', 'Time', 'Title', 'Type', 'Amount', 'Category', 'Account', 'To account', 'Person', 'Tags', 'Note', 'Source', 'Reference']
+export const CSV_HEADER = ['Date', 'Time', 'Title', 'Type', 'Amount', 'Category', 'Account', 'To account', 'Paid by', 'Person', 'Tags', 'Note', 'Source', 'Reference']
 
 /**
  * One CSV cell. Quotes when needed (comma, quote, newline). A text starting with = + - @
@@ -16,6 +16,28 @@ export function csvCell(v: unknown): string {
 }
 
 const name = (v: unknown) => (v && typeof v === 'object' ? String((v as { name?: unknown }).name ?? '') : '')
+
+/** One transaction (populated at depth 1) as raw cells in CSV_HEADER order. */
+export function transactionCells(t: Record<string, any>, day: Intl.DateTimeFormat, time: Intl.DateTimeFormat): unknown[] {
+  const d = new Date(t.date as string)
+  const amount = Number(t.amount)
+  return [
+    day.format(d),
+    time.format(d),
+    t.title,
+    t.type,
+    Number.isFinite(amount) ? amount.toFixed(2) : t.amount,
+    name(t.category),
+    name(t.account),
+    name(t.toAccount),
+    name(t.paidBy),
+    name(t.person),
+    Array.isArray(t.tags) ? t.tags.map(name).filter(Boolean).join('; ') : '',
+    t.note,
+    t.source,
+    t.externalRef,
+  ]
+}
 
 /**
  * The user's transactions matching `where` (the History list's GraphQL-shaped where) as
@@ -38,29 +60,7 @@ export async function transactionsCsv(
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' })
   const time = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
-  const lines = [HEADER.join(',')]
-  for (const t of res.docs) {
-    const d = new Date(t.date as string)
-    const amount = Number(t.amount)
-    lines.push(
-      [
-        day.format(d),
-        time.format(d),
-        t.title,
-        t.type,
-        Number.isFinite(amount) ? amount.toFixed(2) : t.amount,
-        name(t.category),
-        name(t.account),
-        name(t.toAccount),
-        name(t.person),
-        Array.isArray(t.tags) ? t.tags.map(name).filter(Boolean).join('; ') : '',
-        t.note,
-        t.source,
-        t.externalRef,
-      ]
-        .map(csvCell)
-        .join(','),
-    )
-  }
+  const lines = [CSV_HEADER.join(',')]
+  for (const t of res.docs) lines.push(transactionCells(t, day, time).map(csvCell).join(','))
   return lines.join('\r\n') + '\r\n'
 }

@@ -43,6 +43,7 @@ describe('web transaction filters', () => {
     const w = JSON.stringify(toWhere(parseTxParams({ people: 'x' }), ctx()))
     expect(w).toContain('"user":{"equals":"u"}')
     expect(w).toContain('"shares.person":{"in":["x"]}')
+    expect(w).toContain('"paidBy":{"in":["x"]}')
   })
 
   it('exposes sort fields and page size', () => {
