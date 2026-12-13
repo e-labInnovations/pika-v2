@@ -498,6 +498,7 @@ async function resolveAITransactionData(
   const accountId  = typeof raw.account  === 'string' && raw.account  ? raw.account  : null
   const toAccountId = typeof raw.toAccount === 'string' && raw.toAccount ? raw.toAccount : null
   const personId   = typeof raw.person   === 'string' && raw.person   ? raw.person   : null
+  const paidById   = typeof raw.paidBy   === 'string' && raw.paidBy   ? raw.paidBy   : null
   const tagIds: string[] = Array.isArray(raw.tags)
     ? raw.tags.filter((t): t is string => typeof t === 'string' && !!t)
     : []
@@ -549,6 +550,32 @@ async function resolveAITransactionData(
         })
       ).docs
     : []
+  // The friend who paid: only one of the user's own people
+  const paidBy = paidById
+    ? ((
+        await payload.find({
+          collection: 'people',
+          where: { and: [{ id: { equals: paidById } }, { user: { equals: userId } }] },
+          limit: 1,
+          ...accessOpts,
+        })
+      ).docs[0] ?? null)
+    : null
+  if (paidBy) {
+    // A friend-paid expense has no account, person or split (see validatePaidBy)
+    return {
+      ...raw,
+      type: 'expense',
+      category: category && category.type === 'expense' ? category : null,
+      account: null,
+      toAccount: null,
+      person: null,
+      paidBy,
+      tags,
+      shares: [],
+    }
+  }
+
   const personById = new Map(sharePeople.map((p) => [String(p.id), p]))
   const shares = normalizeShares(raw.shares, raw.amount, new Set(personById.keys())).map((s) => ({
     person: personById.get(s.person),
@@ -564,6 +591,7 @@ async function resolveAITransactionData(
     account:  account  ?? null,
     toAccount: split ? null : (toAccount ?? null),
     person:   person   ?? null,
+    paidBy:   null,
     tags,
     shares,
   }

@@ -71,7 +71,9 @@ export function applyTaggedEntities(raw: Record<string, unknown>, entities: Tagg
   const out = { ...raw }
   const of = (t: TaggedEntity['type']) => entities.filter((e) => e.type === t).map((e) => e.id)
 
-  const accounts = of('account')
+  // A friend who paid for the user means no account at all
+  const friendPaid = typeof raw.paidBy === 'string' && !!raw.paidBy
+  const accounts = friendPaid ? [] : of('account')
   if (accounts.length >= 1) out.account = accounts[0]
   if (accounts.length >= 2 && out.type === 'transfer') out.toAccount = accounts[1]
 

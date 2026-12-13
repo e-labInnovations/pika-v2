@@ -15,6 +15,7 @@ ${lines}
 - A tagged account is the transaction's account (source account for a transfer).
 - A tagged category is the category; tagged tags go in "tags".
 - A tagged person next to an amount or the word "split" is a share (see SPLIT RULES);
+  a tagged person who paid FOR the user is "paidBy" (see PAID BY A FRIEND);
   otherwise the tagged person is the transaction's "person".
 `
 }
@@ -30,6 +31,13 @@ const SPLIT_RULES = `
 - Shares only on EXPENSE; when shares are present type is "expense".
 - Do not also put a split friend in "person" unless the text says the payment was made to them.
 - No split mentioned → "shares": []
+
+**PAID BY A FRIEND:**
+- When a friend paid FOR the user ("Rony paid for my lunch", "Meera bought my ticket 300",
+  "Ashar treated me to dinner, my part 250"), set "paidBy" to that friend's person ID.
+- Then type is "expense", the amount is the user's own part, and "account", "toAccount" and
+  "person" are "" and "shares" is []. It is NOT income and NOT a share.
+- Otherwise "paidBy" is "".
 `
 
 // ─── Text → Transaction ────────────────────────────────────────────────────────
@@ -166,6 +174,9 @@ Output: amount=2000, date=2025-08-03 17:30:00, type=transfer, title="ATM Withdra
 Input: "Rs 45 paid for coffee from @[Federal](account:A1) and @[Rony](person:P1) 25 split"
 Output: amount=45, account=A1, type=expense, category=coffee, title="Coffee", shares=[{person:P1, amount:"25.00"}]
 
+Input: "Rony paid for my lunch 200"
+Output: amount=200, type=expense, category=food, title="Lunch", paidBy=<Rony id>, account="", person="", shares=[]
+
 Input: "Lunch 300, split with Rony and Meera"
 Output: amount=300, type=expense, title="Lunch", shares=[{person:<Rony id>, amount:"100.00"}, {person:<Meera id>, amount:"100.00"}]
 
@@ -178,6 +189,7 @@ RESPONSE FORMAT (return only this JSON, no extra text):
   "date": "string",
   "type": "string",
   "person": "string",
+  "paidBy": "string",
   "account": "string",
   "toAccount": "string",
   "shares": [{ "person": "string", "amount": "string" }],
@@ -187,8 +199,8 @@ RESPONSE FORMAT (return only this JSON, no extra text):
 CRITICAL RULES:
 - Return valid JSON only — no markdown, no explanation, no extra text
 - **title is REQUIRED** — never leave it empty; derive it from the merchant name, payee, purpose, or the input text itself
-- **account MUST be the UUID** from AVAILABLE ACCOUNTS — the exact string before ":" (e.g. "1222f224-2b85-4b6e-..."), never the account name like "Federal Bank"
-- Use IDs from the provided lists for category, tags, account, toAccount, person — the exact string shown before ":" in each list entry; never return a display name
+- **account MUST be the UUID** (or "" when a friend paid, see PAID BY A FRIEND) from AVAILABLE ACCOUNTS — the exact string before ":" (e.g. "1222f224-2b85-4b6e-..."), never the account name like "Federal Bank"
+- Use IDs from the provided lists for category, tags, account, toAccount, person, paidBy — the exact string shown before ":" in each list entry; never return a display name
 - **UPI payments to VPA/merchant = expense** — only use "transfer" when moving between your own two accounts
 - Amount must be a positive numeric string like "500.00"; ignore balance amounts; no currency symbols
 - Date format: YYYY-MM-DD HH:MM:SS in user timezone

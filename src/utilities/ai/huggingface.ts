@@ -13,6 +13,7 @@ const TRANSACTION_JSON_SCHEMA = {
     'category',
     'tags',
     'person',
+    'paidBy',
     'shares',
     'note',
   ],
@@ -44,6 +45,10 @@ const TRANSACTION_JSON_SCHEMA = {
     person: {
       type: 'string',
       description: 'Exact person ID from the provided list. Empty string if unknown.',
+    },
+    paidBy: {
+      type: 'string',
+      description: 'Expenses only: person ID of a friend who paid this FOR the user (e.g. "Rony paid for my lunch"). Then account, person and shares are empty. Empty string otherwise.',
     },
     account: {
       type: 'string',

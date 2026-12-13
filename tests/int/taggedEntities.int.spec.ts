@@ -34,6 +34,12 @@ describe('applyTaggedEntities', () => {
     expect(out).toMatchObject({ account: FED, category: COFFEE, tags: ['x', TAG] })
   })
 
+  it('a friend who paid wins over a tagged account: no account is set', () => {
+    const out = applyTaggedEntities({ type: 'expense', paidBy: RONY, account: '' }, [{ type: 'account', id: FED, name: 'Federal' }])
+    expect(out.paidBy).toBe(RONY)
+    expect(out.account).toBe('')
+  })
+
   it('two tagged accounts on a transfer fill account then toAccount', () => {
     const out = applyTaggedEntities({ type: 'transfer' }, [
       { type: 'account', id: FED, name: 'Federal' },
