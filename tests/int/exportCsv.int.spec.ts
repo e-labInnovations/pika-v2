@@ -44,7 +44,7 @@ describe('CSV export', () => {
   it('one row per matching transaction, newest first, in the user\'s timezone', async () => {
     const csv = await transactionsCsv(payload, String(user.id), {}, 'Asia/Calcutta')
     const lines = csv.trim().split('\r\n')
-    expect(lines[0]).toBe('Date,Time,Title,Type,Amount,Category,Account,To account,Person,Tags,Note,Source,Reference')
+    expect(lines[0]).toBe('Date,Time,Title,Type,Amount,Category,Account,To account,Paid by,Person,Tags,Note,Source,Reference')
     expect(lines).toHaveLength(3)
     expect(lines[1]).toContain('2026-11-05,12:30,"Lunch, ""team""",expense,450.50,')
     expect(lines[1]).toContain(`${cat.name},Federal`)
