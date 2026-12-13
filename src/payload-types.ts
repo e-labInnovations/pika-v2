@@ -469,12 +469,16 @@ export interface Transaction {
   date: string;
   type: 'income' | 'expense' | 'transfer';
   category: string | Category;
-  account: string | Account;
+  account?: (string | null) | Account;
   /**
    * Destination account for transfers
    */
   toAccount?: (string | null) | Account;
   person?: (string | null) | Person;
+  /**
+   * Someone else paid this for you. You now owe them; no account is used.
+   */
+  paidBy?: (string | null) | Person;
   /**
    * Friends' shares of this payment. Each share is money that person owes you until they pay it back.
    */
@@ -1337,6 +1341,7 @@ export interface TransactionsSelect<T extends boolean = true> {
   account?: T;
   toAccount?: T;
   person?: T;
+  paidBy?: T;
   shares?:
     | T
     | {

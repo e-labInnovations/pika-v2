@@ -13,6 +13,7 @@ import { setUserOnCreate } from '../hooks/setUserOnCreate'
 import { userField } from '../fields'
 import { ValidationError } from 'payload'
 import { scheduleTitleEmbedding, invalidateUserHistoryCache } from '../utilities/ai/user-history'
+import { applyPaidBy } from '../utilities/paidBy'
 
 /**
  * Validate the destination account for transfers
@@ -141,12 +142,20 @@ const validateShares: CollectionBeforeChangeHook = async ({ data, operation, ori
   return data
 }
 
+/** "Paid by a friend": no account, checked against the stored row on updates. */
+const validatePaidBy: CollectionBeforeChangeHook = async ({ data, originalDoc }) => {
+  if (!data) return data
+  const errors = applyPaidBy(data, originalDoc)
+  if (errors.length) throw new ValidationError({ errors })
+  return data
+}
+
 export const Transactions: CollectionConfig = {
   slug: 'transactions',
   trash: true,
   admin: {
     useAsTitle: 'title',
-    defaultColumns: ['title', 'amount', 'type', 'date', 'account', 'user'],
+    defaultColumns: ['title', 'amount', 'type', 'date', 'account', 'paidBy', 'user'],
     group: 'Pika',
   },
   access: {
@@ -156,7 +165,7 @@ export const Transactions: CollectionConfig = {
     delete: isAdminOrOwn,
   },
   hooks: {
-    beforeChange: [extractPromptId, setUserOnCreate, validateToAccount, validateShares],
+    beforeChange: [extractPromptId, setUserOnCreate, validateToAccount, validateShares, validatePaidBy],
     afterChange: [afterCreateLinkPrompt, afterChangeEmbedTitle],
     beforeDelete: [deleteDependents],
   },
@@ -278,7 +287,11 @@ export const Transactions: CollectionConfig = {
       name: 'account',
       type: 'relationship',
       relationTo: 'accounts',
-      required: true,
+      // Required unless a friend paid (see paidBy)
+      validate: ((value, { data }) =>
+        value || ((data as Partial<Transaction>)?.type === 'expense' && (data as Partial<Transaction>)?.paidBy)
+          ? true
+          : 'Choose an account, or who paid.') as RelationshipFieldSingleValidation,
       filterOptions: ({ user, data }) => {
         if (!user) return false
         if (data?.toAccount)
@@ -288,6 +301,7 @@ export const Transactions: CollectionConfig = {
         return { user: { equals: user.id } } as Where
       },
       admin: {
+        condition: (data) => !data?.paidBy,
         components: {
           Field: '@/components/admin/AccountPickerField#AccountPickerField',
         },
@@ -323,6 +337,20 @@ export const Transactions: CollectionConfig = {
       },
       admin: {
         condition: (data) => data?.type !== 'transfer',
+      },
+    },
+    {
+      name: 'paidBy',
+      type: 'relationship',
+      relationTo: 'people',
+      index: true,
+      filterOptions: ({ user }) => {
+        if (!user) return false
+        return { user: { equals: user.id } }
+      },
+      admin: {
+        condition: (data) => data?.type === 'expense',
+        description: 'Someone else paid this for you. You now owe them; no account is used.',
       },
     },
     {
