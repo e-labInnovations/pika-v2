@@ -95,6 +95,9 @@
       "esbuild",
       "unrs-resolver",
       "onnxruntime-node"
-    ]
+    ],
+    "patchedDependencies": {
+      "@modelcontextprotocol/sdk@1.25.2": "patches/@modelcontextprotocol__sdk@1.25.2.patch"
+    }
   }
 }

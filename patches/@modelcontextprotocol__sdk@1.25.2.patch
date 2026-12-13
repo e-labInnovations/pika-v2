@@ -1,0 +1,44 @@
+diff --git a/dist/cjs/server/streamableHttp.js b/dist/cjs/server/streamableHttp.js
+index a1df75c1e9a710fb135caaaa0f225358211c6244..20416c058edfec10319dc0c13d4d9901bb9bc9fb 100644
+--- a/dist/cjs/server/streamableHttp.js
++++ b/dist/cjs/server/streamableHttp.js
+@@ -62,7 +62,7 @@ class StreamableHTTPServerTransport {
+                 authInfo: context?.authInfo,
+                 parsedBody: context?.parsedBody
+             });
+-        });
++        }, { overrideGlobalObjects: false });
+     }
+     /**
+      * Gets the session ID for this transport instance.
+@@ -136,7 +136,7 @@ class StreamableHTTPServerTransport {
+                 authInfo,
+                 parsedBody
+             });
+-        });
++        }, { overrideGlobalObjects: false });
+         // Delegate to the request listener which handles all the Node.js <-> Web Standard conversion
+         // including proper SSE streaming support
+         await handler(req, res);
+diff --git a/dist/esm/server/streamableHttp.js b/dist/esm/server/streamableHttp.js
+index d30bca4aaf33e61528a4a66b2d38e3aa08e5ef8d..75cb7b0607748c466ffacf39a48af2453d8dfb7a 100644
+--- a/dist/esm/server/streamableHttp.js
++++ b/dist/esm/server/streamableHttp.js
+@@ -59,7 +59,7 @@ export class StreamableHTTPServerTransport {
+                 authInfo: context?.authInfo,
+                 parsedBody: context?.parsedBody
+             });
+-        });
++        }, { overrideGlobalObjects: false });
+     }
+     /**
+      * Gets the session ID for this transport instance.
+@@ -133,7 +133,7 @@ export class StreamableHTTPServerTransport {
+                 authInfo,
+                 parsedBody
+             });
+-        });
++        }, { overrideGlobalObjects: false });
+         // Delegate to the request listener which handles all the Node.js <-> Web Standard conversion
+         // including proper SSE streaming support
+         await handler(req, res);
