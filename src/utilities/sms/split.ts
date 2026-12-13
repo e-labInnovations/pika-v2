@@ -216,7 +216,8 @@ export async function splitSmsWithAI(
 
 /**
  * Splits an existing transaction: it becomes the first part, and one new transaction is
- * created per other part with the same date, type, account, reference and source. Parts
+ * created per other part with the same date, type, account (or friend who paid), reference
+ * and source. Parts
  * add up to its amount. A transaction with friends' shares or a transfer can't be split.
  * If a part fails, the original is restored and the new parts deleted.
  */
@@ -241,6 +242,8 @@ export async function splitTransaction(
     tags: Array.isArray(tx.tags) ? tx.tags.map(idOf) : [],
     person: idOf(tx.person),
   }
+  // A friend-paid expense stays friend-paid in every part: no account, no person
+  const payer = idOf(tx.paidBy)
   const [first, ...rest] = parts
   const created: string[] = []
   let updated = false
@@ -255,7 +258,7 @@ export async function splitTransaction(
         amount: first.amount,
         category: first.category,
         tags: first.tags ?? [],
-        person: first.person ?? null,
+        person: payer ? null : (first.person ?? null),
       } as any,
     })
     updated = true
@@ -270,9 +273,10 @@ export async function splitTransaction(
           date: tx.date,
           type: tx.type,
           category: p.category,
-          account: idOf(tx.account),
+          account: payer ? null : idOf(tx.account),
+          paidBy: payer,
           toAccount: null,
-          person: p.person ?? null,
+          person: payer ? null : (p.person ?? null),
           tags: p.tags ?? [],
           shares: [],
           attachments: [],

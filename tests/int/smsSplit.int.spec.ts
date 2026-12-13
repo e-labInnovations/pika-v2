@@ -327,6 +327,24 @@ describe('splitting a confirmed transaction', () => {
     }
   })
 
+  it('a friend-paid expense stays friend-paid in every part, with no account', async () => {
+    const friend = await payload.create({ collection: 'people', user, overrideAccess: false, data: { name: 'Split payer' } as any })
+    const tx = await payload.create({
+      collection: 'transactions',
+      user,
+      overrideAccess: false,
+      data: { title: 'Dinner', amount: '7398.67', date: '2026-10-30T04:01:00.000Z', type: 'expense', paidBy: friend.id, category: rentCat } as any,
+    })
+    const { transactions } = await splitTransaction(payload, user, String(tx.id), parts('7000.00', '398.67'))
+    const docs = (await payload.find({ collection: 'transactions', where: { id: { in: transactions } }, depth: 0 })).docs
+    for (const d of docs) {
+      expect(String(d.paidBy)).toBe(String(friend.id))
+      expect(d.account ?? null).toBeNull()
+    }
+    await payload.delete({ collection: 'transactions', where: { id: { in: transactions } } })
+    await payload.delete({ collection: 'people', id: friend.id })
+  })
+
   it('refuses parts that do not add up to the transaction, changing nothing', async () => {
     const tx = await original()
     await expect(splitTransaction(payload, user, String(tx.id), parts('7000', '300'))).rejects.toMatchObject({ status: 400 })
