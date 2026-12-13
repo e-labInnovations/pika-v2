@@ -7,7 +7,7 @@ const { parseLocalDate, formatLocal } = await import('@/utilities/mcp/time')
 const { loadContext } = await import('@/utilities/mcp/context')
 const { makeResolver } = await import('@/utilities/mcp/resolve')
 const { addTransactions, updateTransactions, deleteTransactions, searchTransactions } = await import('@/utilities/mcp/transactions')
-const { smsQueue, getBalances, getOverview } = await import('@/utilities/mcp/more')
+const { smsQueue, getBalances, getOverview, getPerson, manageBudgets } = await import('@/utilities/mcp/more')
 const { pikaTools } = await import('@/plugins/mcp-tools')
 
 const TZ = 'Asia/Calcutta'
@@ -61,7 +61,7 @@ describe('MCP tools', () => {
     const where = { user: { equals: user.id } }
     await payload.delete({ collection: 'captured-sms', where })
     await payload.delete({ collection: 'transactions', where, trash: true } as any)
-    for (const c of ['tags', 'people', 'accounts', 'user-settings'] as const) await payload.delete({ collection: c, where })
+    for (const c of ['budgets', 'tags', 'people', 'accounts', 'user-settings'] as const) await payload.delete({ collection: c, where })
     await payload.delete({ collection: 'users', id: user.id })
   })
 
@@ -273,6 +273,40 @@ describe('MCP tools', () => {
     })
   })
 
+  describe('person and budgets', () => {
+    it('get_person: balance either way, open shares and recent activity, by name', async () => {
+      const rony = `Meera ${stamp}`
+      await payload.create({ collection: 'people', user, overrideAccess: false, data: { name: rony } as any })
+      await addTransactions(payload, user, {
+        transactions: [
+          { title: 'Dinner', amount: 600, date: '2026-11-03 20:00', type: 'expense', account: `Federal ${stamp}`, category: food.name, shares: [{ person: rony, amount: 200 }] },
+          { title: 'Snack he paid', amount: 50, date: '2026-11-04 16:00', type: 'expense', paid_by: rony, category: food.name },
+        ],
+      } as any)
+      const p = (await getPerson(payload, user, { person: rony })) as any
+      expect(p.name).toBe(rony)
+      expect(p.owes_you).toBe(150)
+      expect(p.open_shares).toEqual([expect.objectContaining({ title: 'Dinner', share: 200, remaining: 200, date: '2026-11-03 20:00 (+05:30)' })])
+      expect(p.recent.map((t: any) => t.title)).toEqual(expect.arrayContaining(['Dinner', 'Snack he paid']))
+      expect(await getPerson(payload, user, { person: 'zzzz-nobody' })).toHaveProperty('error')
+    })
+
+    it('budgets: set creates then updates one per category, list shows progress, remove deletes', async () => {
+      const set1 = (await manageBudgets(payload, user, { action: 'set', category: food.name, amount: 5000 })) as any
+      expect(set1).toMatchObject({ status: 'created', category: food.name, limit: 5000 })
+      const set2 = (await manageBudgets(payload, user, { action: 'set', category: food.name, amount: 6000 })) as any
+      expect(set2).toMatchObject({ status: 'updated', limit: 6000 })
+      const list = (await manageBudgets(payload, user, { action: 'list' })) as any
+      expect(list.budgets.filter((b: any) => b.category === food.name)).toEqual([expect.objectContaining({ limit: 6000, spent: expect.any(Number) })])
+      expect(await manageBudgets(payload, user, { action: 'set', category: incomeCat.name, amount: 100 })).toHaveProperty('error')
+      expect(await manageBudgets(payload, user, { action: 'set', category: food.name, amount: 0 })).toHaveProperty('error')
+      const rm = (await manageBudgets(payload, user, { action: 'remove', category: food.name })) as any
+      expect(rm).toMatchObject({ status: 'removed' })
+      expect(((await manageBudgets(payload, user, { action: 'list' })) as any).budgets).toEqual([])
+      expect(await manageBudgets(payload, user, { action: 'remove', category: food.name })).toHaveProperty('error')
+    })
+  })
+
   describe('registered tools', () => {
     const call = async (name: string, args: Record<string, unknown>) => {
       const tool = pikaTools.find((t) => t.name === name)!
@@ -283,7 +317,7 @@ describe('MCP tools', () => {
     it('exposes the task tools', () => {
       expect(pikaTools.map((t) => t.name)).toEqual([
         'get_context', 'add_transactions', 'update_transactions', 'delete_transactions', 'search_transactions',
-        'get_overview', 'get_balances', 'sms_queue', 'split_transaction',
+        'get_overview', 'get_balances', 'sms_queue', 'split_transaction', 'get_person', 'budgets',
       ])
     })
 

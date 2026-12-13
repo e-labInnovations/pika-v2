@@ -17,6 +17,7 @@ import * as migration_20261108_000002_add_transaction_amount_value from './20261
 import * as migration_20261108_000003_add_budgets from './20261108_000003_add_budgets';
 import * as migration_20261108_000004_mcp_v2_tools from './20261108_000004_mcp_v2_tools';
 import * as migration_20261213_000000_add_transaction_paid_by from './20261213_000000_add_transaction_paid_by';
+import * as migration_20261213_000001_mcp_person_budget_tools from './20261213_000001_mcp_person_budget_tools';
 export const migrations = [
   {
     up: migration_20260404_060059.up,
@@ -107,5 +108,10 @@ export const migrations = [
     up: migration_20261213_000000_add_transaction_paid_by.up,
     down: migration_20261213_000000_add_transaction_paid_by.down,
     name: '20261213_000000_add_transaction_paid_by',
+  },
+  {
+    up: migration_20261213_000001_mcp_person_budget_tools.up,
+    down: migration_20261213_000001_mcp_person_budget_tools.down,
+    name: '20261213_000001_mcp_person_budget_tools',
   },
 ];

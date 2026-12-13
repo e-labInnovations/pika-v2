@@ -9,6 +9,7 @@ import { confirmCapturedSms, dismissCapturedSms, markCapturedSmsDuplicate, undoA
 import { splitTransaction, type SmsPart } from '../sms/split'
 import { loadContext, type Ctx } from './context'
 import { makeResolver } from './resolve'
+import { searchTransactions } from './transactions'
 import { formatLocal, localDayBound, parseLocalDate, zoneOf } from './time'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
@@ -349,4 +350,89 @@ export async function splitTransactionByName(payload: Payload, user: User, args:
   if (errors.length) return { id: args.id, status: 'error', errors }
   const res = await splitTransaction(payload, user, args.id, parts)
   return { id: args.id, status: 'split', transactions: res.transactions }
+}
+
+/**
+ * One person in full: who owes whom, the shared payments not yet paid back (with the
+ * transaction ids a payback links to), totals and recent activity. Only the user's own people.
+ */
+export async function getPerson(payload: Payload, user: User, args: { person: string; recent?: number }) {
+  const ctx = await loadContext(payload, user)
+  const tz = zoneOf(ctx.timezone)
+  const who = makeResolver(ctx, { allowArchived: true }).person(String(args.person ?? ''))
+  if ('error' in who) return { error: who.error }
+  const p = ctx.people.find((x) => x.id === who.id)!
+  const [b, recent] = await Promise.all([
+    calculatePersonBalance(payload, who.id),
+    searchTransactions(payload, user, { people: [who.id], limit: Math.min(Math.max(Number(args.recent) || 10, 1), 50) }),
+  ])
+  const balance = r2(b.balance)
+  return {
+    id: who.id,
+    name: p.name,
+    ...(p.archived ? { archived: true } : {}),
+    ...(balance < 0 ? { owes_you: -balance } : balance > 0 ? { you_owe: balance } : { settled: true }),
+    totals: {
+      spent_on_them: r2(b.totalSummary.totalSpent),
+      received_from_them: r2(b.totalSummary.totalReceived),
+      transactions: b.totalTransactions,
+    },
+    ...(b.lastTransactionAt ? { last_activity: formatLocal(b.lastTransactionAt, tz) } : {}),
+    open_shares: b.openShares.map((s) => ({
+      transaction: s.transaction,
+      title: s.title,
+      date: s.date ? formatLocal(s.date, tz) : null,
+      share: r2(s.share),
+      paid: r2(s.paid),
+      remaining: r2(s.remaining),
+    })),
+    recent: 'transactions' in recent ? recent.transactions : [],
+  }
+}
+
+export type BudgetArgs =
+  | { action: 'list' }
+  | { action: 'set'; category: string; amount: number; active?: boolean }
+  | { action: 'remove'; category: string }
+
+/** Monthly budgets by expense category name: list with this month's progress, set (create or change), remove. */
+export async function manageBudgets(payload: Payload, user: User, args: BudgetArgs) {
+  const ctx = await loadContext(payload, user)
+  const tz = zoneOf(ctx.timezone)
+  const catName = (id: unknown) => ctx.categories.find((c) => c.id === String(id))?.name ?? null
+
+  if (args.action === 'list') {
+    const [progress, paused] = await Promise.all([
+      budgetsOverview(payload, String(user.id), tz),
+      payload.find({ collection: 'budgets', where: { isActive: { equals: false } }, pagination: false, depth: 0, user, overrideAccess: false }),
+    ])
+    return {
+      currency: ctx.currency,
+      budgets: progress
+        .filter((b) => !b.archived)
+        .map((b) => ({ category: b.category.name, limit: b.amount, spent: b.spent, left: b.left, percent: b.percent, status: b.status })),
+      ...(paused.docs.length ? { paused: paused.docs.map((d) => ({ category: catName(d.category), limit: Number(d.amount) })) } : {}),
+    }
+  }
+
+  const cat = makeResolver(ctx).category(String(args.category ?? ''), 'expense')
+  if ('error' in cat) return { error: cat.error }
+  const name = catName(cat.id)
+  const existing = (
+    await payload.find({ collection: 'budgets', where: { category: { equals: cat.id } }, limit: 1, depth: 0, user, overrideAccess: false })
+  ).docs[0]
+
+  if (args.action === 'remove') {
+    if (!existing) return { error: `No budget for ${name}.` }
+    await payload.delete({ collection: 'budgets', id: existing.id, user, overrideAccess: false })
+    return { status: 'removed', category: name }
+  }
+
+  const amount = Number(args.amount)
+  if (!(amount >= 1)) return { error: 'amount must be at least 1 (a monthly limit).' }
+  const data = { category: cat.id, amount, isActive: args.active ?? true }
+  const doc = existing
+    ? await payload.update({ collection: 'budgets', id: existing.id, data, user, overrideAccess: false })
+    : await payload.create({ collection: 'budgets', data: data as any, user, overrideAccess: false })
+  return { status: existing ? 'updated' : 'created', category: name, limit: Number(doc.amount), active: doc.isActive !== false }
 }

@@ -2,7 +2,18 @@ import type { PayloadRequest } from 'payload'
 import { z } from 'zod'
 import type { User } from '../payload-types'
 import { contextForModel, loadContext } from '../utilities/mcp/context'
-import { getBalances, getOverview, smsQueue, splitTransactionByName, MAX_SMS_BATCH, SMS_STATUSES, type SmsQueueArgs } from '../utilities/mcp/more'
+import {
+  getBalances,
+  getOverview,
+  getPerson,
+  manageBudgets,
+  smsQueue,
+  splitTransactionByName,
+  MAX_SMS_BATCH,
+  SMS_STATUSES,
+  type BudgetArgs,
+  type SmsQueueArgs,
+} from '../utilities/mcp/more'
 import {
   addTransactions,
   deleteTransactions,
@@ -216,5 +227,28 @@ export const pikaTools: PikaTool[] = [
     parameters: { id: z.string(), parts: z.array(partSchema).min(2) },
     handler: (args: Record<string, unknown>, req: PayloadRequest) =>
       run(req, (user) => splitTransactionByName(req.payload, user, args as { id: string; parts: any[] })),
+  },
+  {
+    name: 'get_person',
+    description:
+      'One person in full: whether they owe the user or the user owes them (owes_you / you_owe), shared payments they have not fully paid back yet (open_shares, with transaction ids and what is left), totals and recent transactions. Use before recording a payback, to see which share it settles.',
+    parameters: {
+      person: z.string().describe(NAME('Person')),
+      recent: z.number().int().min(1).max(50).optional().describe('How many recent transactions (default 10).'),
+    },
+    handler: (args: Record<string, unknown>, req: PayloadRequest) =>
+      run(req, (user) => getPerson(req.payload, user, args as { person: string; recent?: number })),
+  },
+  {
+    name: 'budgets',
+    description:
+      "Monthly spending limits per expense category (a parent category's budget includes its subcategories). action 'list': this month's spent / left / status for each. 'set': create or change the limit for a category (active false pauses it). 'remove': delete it.",
+    parameters: {
+      action: z.enum(['list', 'set', 'remove']),
+      category: z.string().optional().describe(`${NAME('Category')} Expense categories only. Required for set/remove.`),
+      amount: z.number().positive().optional().describe('set: monthly limit.'),
+      active: z.boolean().optional().describe('set: false pauses the budget without deleting it.'),
+    },
+    handler: (args: Record<string, unknown>, req: PayloadRequest) => run(req, (user) => manageBudgets(req.payload, user, args as BudgetArgs)),
   },
 ]

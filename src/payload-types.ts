@@ -952,6 +952,14 @@ export interface PayloadMcpApiKey {
      */
     splitTransaction?: boolean | null;
     /**
+     * One person in full: whether they owe the user or the user owes them (owes_you / you_owe), shared payments they have not fully paid back yet (open_shares, with transaction ids and what is left), totals and recent transactions. Use before recording a payback, to see which share it settles.
+     */
+    getPerson?: boolean | null;
+    /**
+     * Monthly spending limits per expense category (a parent category's budget includes its subcategories). action 'list': this month's spent / left / status for each. 'set': create or change the limit for a category (active false pauses it). 'remove': delete it.
+     */
+    budgets?: boolean | null;
+    /**
      * Older dashboard numbers only. Prefer get_overview, which adds insights and budgets.
      */
     getDashboardSummary?: boolean | null;
@@ -1615,6 +1623,8 @@ export interface PayloadMcpApiKeysSelect<T extends boolean = true> {
         getBalances?: T;
         smsQueue?: T;
         splitTransaction?: T;
+        getPerson?: T;
+        budgets?: T;
         getDashboardSummary?: T;
         getMonthlyCategories?: T;
         getMonthlyTags?: T;
