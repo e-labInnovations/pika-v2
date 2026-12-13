@@ -1,15 +1,15 @@
-import type { Payload } from 'payload'
+import type { Payload, Where } from 'payload'
 import type { User } from '@/payload-types'
 import { calculateAccountBalance } from '../calculateAccountBalance'
 import { calculateDashboard } from '../calculateDashboard'
 import { calculatePersonBalance } from '../calculatePersonBalance'
 import { budgetsOverview } from '../budgets'
 import { calculateInsights } from '../insights'
-import { confirmCapturedSms, dismissCapturedSms, type ConfirmOverrides } from '../sms/confirm'
+import { confirmCapturedSms, dismissCapturedSms, markCapturedSmsDuplicate, undoAutoConfirmedSms, type ConfirmOverrides } from '../sms/confirm'
 import { splitTransaction, type SmsPart } from '../sms/split'
 import { loadContext, type Ctx } from './context'
 import { makeResolver } from './resolve'
-import { formatLocal, zoneOf } from './time'
+import { formatLocal, localDayBound, parseLocalDate, zoneOf } from './time'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 
@@ -83,58 +83,225 @@ function resolveParts(ctx: Ctx, parts: PartIn[], type: 'income' | 'expense'): { 
   return { parts: out, errors }
 }
 
-export type SmsQueueArgs =
-  | { action: 'list'; limit?: number }
-  | {
-      action: 'confirm'
-      id: string
-      title?: string
-      category?: string
-      account?: string
-      tags?: string[]
-      person?: string | null
-      note?: string
-    }
-  | { action: 'split'; id: string; parts: PartIn[] }
-  | { action: 'dismiss'; id: string }
+export const SMS_STATUSES = ['pending', 'confirmed', 'dismissed', 'duplicate'] as const
+type SmsStatus = (typeof SMS_STATUSES)[number]
 
-/** Bank SMS waiting for review: list them, confirm (optionally changing fields by name), split, dismiss. */
+/** One SMS to confirm, with optional changes by name. `parts` confirms it as a split. */
+export type SmsEdit = {
+  id: string
+  title?: string
+  type?: 'expense' | 'income' | 'transfer'
+  category?: string
+  account?: string
+  to_account?: string
+  tags?: string[]
+  /** null clears the suggested person. */
+  person?: string | null
+  note?: string
+  amount?: number | string
+  date?: string
+  shares?: { person: string; amount: number | string }[]
+  parts?: PartIn[]
+}
+
+type Many = { id?: string; ids?: string[] }
+
+export type SmsQueueArgs =
+  | { action: 'list'; status?: SmsStatus | 'all'; from?: string; to?: string; limit?: number; page?: number }
+  | ({ action: 'confirm' } & Partial<SmsEdit> & { items?: SmsEdit[]; ids?: string[] })
+  | { action: 'split'; id: string; parts: PartIn[] }
+  | ({ action: 'dismiss' } & Many)
+  | ({ action: 'undo' } & Many)
+  | { action: 'duplicate'; id?: string; transaction_id?: string; items?: { id: string; transaction_id: string }[] }
+
+export const MAX_SMS_BATCH = 50
+
+const errorText = (e: any): string => e?.data?.errors?.map((x: any) => x.message).join('; ') || e?.message || 'Failed'
+
+/**
+ * Runs `fn` for every id: each SMS is handled on its own, so one that fails is reported
+ * and the rest still go through.
+ */
+async function eachSms<T extends { id: string }>(
+  list: T[],
+  verb: string,
+  fn: (item: T) => Promise<Record<string, unknown>>,
+) {
+  if (list.length > MAX_SMS_BATCH) return { error: `Up to ${MAX_SMS_BATCH} SMS per call.` }
+  const results: Record<string, unknown>[] = []
+  for (const item of list) {
+    try {
+      results.push(await fn(item))
+    } catch (e) {
+      results.push({ id: item.id, status: 'error', errors: [errorText(e)] })
+    }
+  }
+  const failed = results.filter((r) => r.status === 'error').length
+  return { results, [verb]: results.length - failed, failed }
+}
+
+/** Confirms one SMS. Name errors come back as {status: 'error'}; a refused save throws. */
+async function confirmOne(payload: Payload, user: User, ctx: Ctx, edit: SmsEdit) {
+  const r = makeResolver(ctx)
+  const tz = zoneOf(ctx.timezone)
+  const sms = await payload.findByID({ collection: 'captured-sms', id: edit.id, depth: 0, user, overrideAccess: false })
+  const suggestion = (sms.suggestion ?? {}) as { type?: string; parts?: SmsPart[] }
+  const parsedType = (sms.parsed as { type?: string } | null)?.type === 'income' ? 'income' : 'expense'
+  const type = (edit.type ?? suggestion.type ?? parsedType) as 'expense' | 'income' | 'transfer'
+
+  const overrides: ConfirmOverrides = { parts: [] }
+  const errors: string[] = []
+  if (edit.type) overrides.type = edit.type
+  if (edit.title) overrides.title = edit.title
+  if (edit.note) overrides.note = edit.note
+  if (edit.parts?.length) {
+    if (type === 'transfer') errors.push("A transfer can't be split.")
+    else {
+      const res = resolveParts(ctx, edit.parts, type)
+      errors.push(...res.errors)
+      overrides.parts = res.parts
+    }
+  }
+  if (edit.category) {
+    const c = r.category(edit.category, type)
+    if ('error' in c) errors.push(c.error)
+    else overrides.category = c.id
+  }
+  if (edit.account) {
+    const a = r.account(edit.account)
+    if ('error' in a) errors.push(a.error)
+    else overrides.account = a.id
+  }
+  if (edit.to_account) {
+    const a = r.account(edit.to_account)
+    if ('error' in a) errors.push(`to_account: ${a.error}`)
+    else overrides.toAccount = a.id
+  }
+  if (edit.person !== undefined) {
+    if (edit.person === null) overrides.person = null
+    else {
+      const p = r.person(edit.person)
+      if ('error' in p) errors.push(p.error)
+      else overrides.person = p.id
+    }
+  }
+  if (edit.tags) {
+    overrides.tags = []
+    for (const t of edit.tags) {
+      const tr = r.tag(t)
+      if ('error' in tr) errors.push(tr.error)
+      else overrides.tags.push(tr.id)
+    }
+  }
+  if (edit.amount !== undefined) {
+    const n = Number(edit.amount)
+    if (n > 0) overrides.amount = n.toFixed(2)
+    else errors.push('amount must be positive.')
+  }
+  if (edit.date) {
+    try {
+      overrides.date = parseLocalDate(edit.date, tz).toISOString()
+    } catch (e) {
+      errors.push(errorText(e))
+    }
+  }
+  if (edit.shares) {
+    if (type !== 'expense' && edit.shares.length) errors.push('shares are only for expenses.')
+    overrides.shares = []
+    for (const s of edit.shares) {
+      const who = r.person(s.person)
+      const n = Number(s.amount)
+      if ('error' in who) errors.push(who.error)
+      else if (!(n > 0)) errors.push('share amount must be positive.')
+      else overrides.shares.push({ person: who.id, amount: n.toFixed(2) })
+    }
+  }
+  if (errors.length) return { id: edit.id, status: 'error', errors }
+
+  // Keep a suggested split unless the caller changed the single transaction.
+  const changed = Object.keys(overrides).some((k) => k !== 'parts')
+  if (!edit.parts?.length && (suggestion.parts ?? []).length > 0 && !changed) delete overrides.parts
+  const res = await confirmCapturedSms(payload, user, edit.id, overrides)
+  return {
+    id: edit.id,
+    status: 'confirmed',
+    transaction: res.transaction,
+    ...(overrides.parts?.length ? { parts: overrides.parts.length } : {}),
+  }
+}
+
+/**
+ * Bank SMS for review: list (any status, by local date), confirm one or many (each with its
+ * own changes by name), split, dismiss, mark a duplicate of a saved transaction, undo an
+ * auto-confirm. A single `id` answers with one result and throws on a refused action;
+ * `ids` / `items` answer with per-SMS results so one failure doesn't block the rest.
+ */
 export async function smsQueue(payload: Payload, user: User, args: SmsQueueArgs) {
   const ctx = await loadContext(payload, user)
   const tz = zoneOf(ctx.timezone)
-  const r = makeResolver(ctx)
   const name = (list: { id: string; name: string }[], id: unknown) => list.find((x) => x.id === String(id))?.name ?? null
+  const idOf = (v: unknown) => (v == null ? null : String(typeof v === 'object' ? (v as { id: unknown }).id : v))
 
   if (args.action === 'list') {
+    const status = args.status ?? 'pending'
+    const ands: Where[] = []
+    if (status !== 'all') ands.push({ status: { equals: status } })
+    if (args.from) ands.push({ receivedAt: { greater_than_equal: localDayBound(args.from, tz, false) } })
+    if (args.to) ands.push({ receivedAt: { less_than_equal: localDayBound(args.to, tz, true) } })
     const res = await payload.find({
       collection: 'captured-sms',
-      where: { status: { equals: 'pending' } },
+      where: ands.length ? { and: ands } : {},
       sort: '-receivedAt',
       limit: Math.min(Math.max(Number(args.limit) || 20, 1), 50),
+      page: Math.max(Number(args.page) || 1, 1),
       depth: 0,
       user,
       overrideAccess: false,
     })
+    const pending =
+      status === 'pending'
+        ? res.totalDocs
+        : (await payload.count({ collection: 'captured-sms', where: { status: { equals: 'pending' } }, user, overrideAccess: false })).totalDocs
     return {
-      pending: res.totalDocs,
+      pending,
+      total: res.totalDocs,
+      page: res.page,
+      pages: res.totalPages,
       sms: res.docs.map((d) => {
         const p = (d.parsed ?? {}) as { amount?: string; type?: string; merchant?: string; occurredAt?: string }
-        const s = (d.suggestion ?? {}) as { title?: string; category?: string; tags?: string[]; person?: string; parts?: SmsPart[] }
+        const s = (d.suggestion ?? {}) as {
+          title?: string
+          type?: string
+          category?: string
+          tags?: string[]
+          person?: string
+          toAccount?: string
+          shares?: { person: string; amount: string }[]
+          parts?: SmsPart[]
+        }
+        const parts = (Array.isArray(d.parts) ? d.parts : []).map(idOf).filter(Boolean)
         return {
           id: String(d.id),
+          status: d.status,
           when: formatLocal(String(p.occurredAt ?? d.receivedAt), tz),
           amount: Number(p.amount ?? 0),
           type: p.type,
           payee: p.merchant ?? null,
           account: name(ctx.accounts, d.account),
           text: d.body,
+          ...(d.transaction ? { transaction: idOf(d.transaction) } : {}),
+          ...(parts.length > 1 ? { transactions: parts } : {}),
+          ...(d.autoConfirmed ? { auto_confirmed: true } : {}),
           suggested: {
             title: s.title ?? null,
+            ...(s.type && s.type !== p.type ? { type: s.type } : {}),
             category: name(ctx.categories, s.category),
             tags: (s.tags ?? []).map((t) => name(ctx.tags, t)).filter(Boolean),
             person: name(ctx.people, s.person),
+            ...(s.toAccount ? { to_account: name(ctx.accounts, s.toAccount) } : {}),
+            ...(s.shares?.length ? { shares: s.shares.map((x) => ({ person: name(ctx.people, x.person), amount: Number(x.amount) })) } : {}),
             ...(s.parts?.length
-              ? { split: s.parts.map((p) => ({ title: p.title, amount: Number(p.amount), category: name(ctx.categories, p.category) })) }
+              ? { split: s.parts.map((x) => ({ title: x.title, amount: Number(x.amount), category: name(ctx.categories, x.category) })) }
               : {}),
           },
         }
@@ -142,59 +309,36 @@ export async function smsQueue(payload: Payload, user: User, args: SmsQueueArgs)
     }
   }
 
-  if (args.action === 'dismiss') {
-    await dismissCapturedSms(payload, user, args.id)
-    return { id: args.id, status: 'dismissed' }
+  if (args.action === 'confirm') {
+    const { items, ids, action: _a, ...single } = args
+    if (items || ids) return eachSms(items ?? (ids ?? []).map((id) => ({ id })), 'confirmed', (e) => confirmOne(payload, user, ctx, e))
+    if (!single.id) return { error: 'id, ids or items is required for confirm.' }
+    return confirmOne(payload, user, ctx, single as SmsEdit)
   }
 
-  const sms = await payload.findByID({ collection: 'captured-sms', id: args.id, depth: 0, user, overrideAccess: false })
-  const type = ((sms.parsed as { type?: string } | null)?.type === 'income' ? 'income' : 'expense') as 'income' | 'expense'
+  if (args.action === 'split') return confirmOne(payload, user, ctx, { id: args.id, parts: args.parts ?? [] })
 
-  if (args.action === 'split') {
-    const { parts, errors } = resolveParts(ctx, args.parts ?? [], type)
-    if (errors.length) return { id: args.id, status: 'error', errors }
-    const res = await confirmCapturedSms(payload, user, args.id, { parts })
-    return { id: args.id, status: 'confirmed', transaction: res.transaction, parts: parts.length }
-  }
-
-  // confirm
-  const overrides: ConfirmOverrides = { parts: [] }
-  const errors: string[] = []
-  if (args.title) overrides.title = args.title
-  if (args.note) overrides.note = args.note
-  if (args.category) {
-    const c = r.category(args.category, type)
-    if ('error' in c) errors.push(c.error)
-    else overrides.category = c.id
-  }
-  if (args.account) {
-    const a = r.account(args.account)
-    if ('error' in a) errors.push(a.error)
-    else overrides.account = a.id
-  }
-  if (args.person !== undefined) {
-    if (args.person === null) overrides.person = null
-    else {
-      const p = r.person(args.person)
-      if ('error' in p) errors.push(p.error)
-      else overrides.person = p.id
+  if (args.action === 'dismiss' || args.action === 'undo') {
+    const act = args.action === 'dismiss' ? dismissCapturedSms : undoAutoConfirmedSms
+    const done = args.action === 'dismiss' ? 'dismissed' : 'pending'
+    const one = async ({ id }: { id: string }) => {
+      await act(payload, user, id)
+      return { id, status: done }
     }
+    if (args.ids) return eachSms(args.ids.map((id) => ({ id })), args.action === 'dismiss' ? 'dismissed' : 'undone', one)
+    if (!args.id) return { error: `id or ids is required for ${args.action}.` }
+    return one({ id: args.id })
   }
-  if (args.tags) {
-    overrides.tags = []
-    for (const t of args.tags) {
-      const tr = r.tag(t)
-      if ('error' in tr) errors.push(tr.error)
-      else overrides.tags.push(tr.id)
-    }
+
+  // duplicate
+  const one = async ({ id, transaction_id }: { id: string; transaction_id?: string }) => {
+    if (!transaction_id) throw new Error('transaction_id is required (the saved transaction this SMS repeats).')
+    await markCapturedSmsDuplicate(payload, user, id, transaction_id)
+    return { id, status: 'duplicate', transaction: transaction_id }
   }
-  if (errors.length) return { id: args.id, status: 'error', errors }
-  // Keep a suggested split unless the caller changed the single transaction.
-  const suggestedSplit = ((sms.suggestion as { parts?: SmsPart[] } | null)?.parts ?? []).length > 0
-  const changed = Object.keys(overrides).some((k) => k !== 'parts')
-  if (suggestedSplit && !changed) delete overrides.parts
-  const res = await confirmCapturedSms(payload, user, args.id, overrides)
-  return { id: args.id, status: 'confirmed', transaction: res.transaction }
+  if (args.items) return eachSms(args.items, 'marked', one)
+  if (!args.id) return { error: 'id or items is required for duplicate.' }
+  return one({ id: args.id, transaction_id: args.transaction_id })
 }
 
 /** Split a saved transaction into parts given by name (it stays as the first part). */

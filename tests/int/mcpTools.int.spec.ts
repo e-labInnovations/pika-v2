@@ -195,6 +195,75 @@ describe('MCP tools', () => {
       expect(ok).toMatchObject({ status: 'confirmed', parts: 2 })
     })
 
+    const smsStatus = async (id: string) => (await payload.findByID({ collection: 'captured-sms', id, depth: 0 })).status
+
+    it('bulk confirm: each item with its own changes; a bad item is reported and stays pending', async () => {
+      const a = await pendingSms('120.00', 10)
+      const b = await pendingSms('80.00', 11)
+      const res = (await smsQueue(payload, user, {
+        action: 'confirm',
+        items: [
+          { id: a, title: 'Lunch', category: food.name, amount: 100, date: '2026-11-04 13:15', person: `Rony ${stamp}`, shares: [{ person: `Rony ${stamp}`, amount: 50 }] },
+          { id: b, category: 'zzzz-none' },
+        ],
+      })) as any
+      expect(res).toMatchObject({ confirmed: 1, failed: 1 })
+      expect(res.results[0]).toMatchObject({ id: a, status: 'confirmed' })
+      expect(res.results[1]).toMatchObject({ id: b, status: 'error' })
+      const tx = await payload.findByID({ collection: 'transactions', id: res.results[0].transaction, depth: 0 })
+      expect([tx.title, tx.amount, tx.date, (tx.shares ?? []).length]).toEqual(['Lunch', '100.00', '2026-11-04T07:45:00.000Z', 1])
+      expect(await smsStatus(b)).toBe('pending')
+    })
+
+    it('bulk confirm by ids uses each suggestion; confirm as a transfer by names', async () => {
+      const a = await pendingSms('60.00', 12)
+      await payload.update({ collection: 'captured-sms', id: a, data: { suggestion: { title: 'Tea', type: 'expense', category: food.id, tags: [], person: null, toAccount: null } } as any })
+      const t = await pendingSms('900.00', 13)
+      const res = (await smsQueue(payload, user, { action: 'confirm', ids: [a] })) as any
+      expect(res).toMatchObject({ confirmed: 1, failed: 0 })
+      const transferCat = (await loadContext(payload, user)).categories.find((c) => c.type === 'transfer')!
+      const smsAcct = String((await payload.findByID({ collection: 'captured-sms', id: t, depth: 0 })).account)
+      const other = (await loadContext(payload, user)).accounts.find((x) => x.id !== smsAcct)!
+      const tr = (await smsQueue(payload, user, { action: 'confirm', id: t, type: 'transfer', to_account: other.name, category: transferCat.id })) as any
+      expect(tr).toMatchObject({ status: 'confirmed' })
+      const tx = await payload.findByID({ collection: 'transactions', id: tr.transaction, depth: 0 })
+      expect(tx.type).toBe('transfer')
+    })
+
+    it('lists by status with the saved transaction; bulk dismiss reports what could not be dismissed', async () => {
+      const done = await pendingSms('45.00', 14)
+      const c = (await smsQueue(payload, user, { action: 'confirm', id: done, category: food.name })) as any
+      const d1 = await pendingSms('10.00', 15)
+      const d2 = await pendingSms('11.00', 16)
+      const res = (await smsQueue(payload, user, { action: 'dismiss', ids: [d1, d2, done] })) as any
+      expect(res).toMatchObject({ dismissed: 2, failed: 1 })
+      const confirmed = (await smsQueue(payload, user, { action: 'list', status: 'confirmed' })) as any
+      const row = confirmed.sms.find((x: any) => x.id === done)
+      expect(row).toMatchObject({ status: 'confirmed', transaction: c.transaction })
+      const pending = (await smsQueue(payload, user, { action: 'list' })) as any
+      expect(pending.sms.some((x: any) => x.id === d1 || x.id === done)).toBe(false)
+      const dated = (await smsQueue(payload, user, { action: 'list', status: 'all', from: '2026-11-06' })) as any
+      expect(dated.sms.some((x: any) => x.id === done)).toBe(false)
+    })
+
+    it('marks an SMS as a duplicate of a saved transaction, and undoes an auto-confirm', async () => {
+      const added = (await addTransactions(payload, user, { transactions: [{ title: 'By hand', amount: 77, date: '2026-11-05 11:30', type: 'expense', account: `Federal ${stamp}`, category: food.name }] } as any)) as any
+      const txId = added.results[0].id
+      const dup = await pendingSms('77.00', 17)
+      const res = (await smsQueue(payload, user, { action: 'duplicate', id: dup, transaction_id: txId })) as any
+      expect(res).toMatchObject({ status: 'duplicate' })
+      expect(await smsStatus(dup)).toBe('duplicate')
+
+      const auto = await pendingSms('33.00', 18)
+      const c = (await smsQueue(payload, user, { action: 'confirm', id: auto, category: food.name })) as any
+      await expect(smsQueue(payload, user, { action: 'undo', id: auto })).rejects.toThrow(/not added automatically/)
+      await payload.update({ collection: 'captured-sms', id: auto, data: { autoConfirmed: true } as any })
+      const undone = (await smsQueue(payload, user, { action: 'undo', ids: [auto] })) as any
+      expect(undone).toMatchObject({ undone: 1, failed: 0 })
+      expect(await smsStatus(auto)).toBe('pending')
+      await expect(payload.findByID({ collection: 'transactions', id: c.transaction, depth: 0 })).rejects.toThrow()
+    })
+
     it('balances and overview answer', async () => {
       const b = await getBalances(payload, user)
       expect(b.accounts.length).toBeGreaterThanOrEqual(2)
@@ -223,7 +292,9 @@ describe('MCP tools', () => {
       expect(ctx.now).toMatch(/\(\+05:30\)$/)
       expect(ctx.categories.expense.length).toBeGreaterThan(0)
       const bad = await call('sms_queue', { action: 'confirm' })
-      expect(bad.error).toMatch(/id is required/)
+      expect(bad.error).toMatch(/id, ids or items is required/)
+      const bulk = await call('sms_queue', { action: 'dismiss', ids: ['00000000-0000-0000-0000-000000000000'] })
+      expect(bulk).toMatchObject({ dismissed: 0, failed: 1 })
       const anon = JSON.parse((await pikaTools[0].handler({}, { payload } as any)).content[0].text)
       expect(anon.error).toBe('Unauthorized')
     })

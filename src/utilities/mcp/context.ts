@@ -75,6 +75,7 @@ export function contextForModel(ctx: Ctx, now = new Date()) {
       'Use names (or ids) for account, category, tags and person. Categories accept "Parent > Child".',
       'A friend who paid an expense for the user: set paid_by to that person and leave account empty.',
       'Amounts are positive numbers. Up to 50 transactions per add/update call.',
+      'Bank SMS: sms_queue list shows pending SMS with suggestions; confirm many at once with items (each with its own changes) or ids (accept suggestions). Show the user the list before confirming.',
     ],
     accounts: active(ctx.accounts),
     categories: { expense: group('expense'), income: group('income'), transfer: group('transfer') },

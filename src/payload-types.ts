@@ -944,7 +944,7 @@ export interface PayloadMcpApiKey {
      */
     getBalances?: boolean | null;
     /**
-     * Bank SMS waiting for review. action 'list': pending SMS with suggestions. 'confirm': save one as a transaction (optionally change title/category/account/tags/person/note by name). 'split': save it as several transactions (parts must add up to the SMS amount). 'dismiss': not a transaction.
+     * Bank SMS captured on the phone, for review. Each pending SMS carries a suggestion (title, category, tags, person; sometimes a split). action 'list': SMS by status (default pending; or confirmed/dismissed/duplicate/all), newest first, optional local from/to dates, page. 'confirm': save as a transaction. One SMS: id + any changes. Many: items [{id, ...changes}] (each SMS its own changes) or ids [...] to accept each suggestion as is; up to 50. Changes are by name: title, type, category, account, to_account (transfers), tags, person (null clears), note, amount, date (local), shares (expenses), parts (save as a split; must add up to the SMS amount). 'split': one SMS into parts. 'dismiss': not a transaction (id or ids). 'duplicate': the SMS repeats a transaction already saved (id + transaction_id, or items [{id, transaction_id}]; find it with search_transactions). 'undo': reverse an auto-confirmed SMS (id or ids): its transaction is deleted and the SMS is pending again. Many-SMS calls report each SMS separately: one failure does not stop the rest.
      */
     smsQueue?: boolean | null;
     /**

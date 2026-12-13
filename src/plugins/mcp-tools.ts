@@ -2,7 +2,7 @@ import type { PayloadRequest } from 'payload'
 import { z } from 'zod'
 import type { User } from '../payload-types'
 import { contextForModel, loadContext } from '../utilities/mcp/context'
-import { getBalances, getOverview, smsQueue, splitTransactionByName, type SmsQueueArgs } from '../utilities/mcp/more'
+import { getBalances, getOverview, smsQueue, splitTransactionByName, MAX_SMS_BATCH, SMS_STATUSES, type SmsQueueArgs } from '../utilities/mcp/more'
 import {
   addTransactions,
   deleteTransactions,
@@ -61,6 +61,27 @@ const partSchema = z.object({
   tags: z.array(z.string()).optional(),
   person: z.string().optional(),
 })
+
+/** Changes to an SMS before it is saved; all by name, like add_transactions. */
+const smsChanges = {
+  title: z.string().optional(),
+  type: z.enum(['expense', 'income', 'transfer']).optional().describe('Only when the suggestion has it wrong.'),
+  category: z.string().optional().describe(NAME('Category')),
+  account: z.string().optional().describe(`${NAME('Account')} Only when the SMS was matched to the wrong account.`),
+  to_account: z.string().optional().describe('Transfers only: destination account name.'),
+  tags: z.array(z.string()).optional(),
+  person: z.string().nullable().optional().describe('Person name; null clears the suggested one.'),
+  note: z.string().optional(),
+  amount: z.number().positive().optional().describe('Only when the bank amount is wrong.'),
+  date: z.string().optional().describe(`Only when the bank time is wrong. ${DATE}`),
+  shares: z
+    .array(z.object({ person: z.string(), amount: z.number().positive() }))
+    .optional()
+    .describe("Expenses only: friends' shares (money each owes you)."),
+  parts: z.array(partSchema).optional().describe('Save as a split: 2+ parts adding up to the SMS amount.'),
+}
+
+const smsEditSchema = z.object({ id: z.string(), transaction_id: z.string().optional(), ...smsChanges })
 
 type PikaTool = {
   name: string
@@ -163,25 +184,30 @@ export const pikaTools: PikaTool[] = [
   },
   {
     name: 'sms_queue',
-    description:
-      "Bank SMS waiting for review. action 'list': pending SMS with suggestions. 'confirm': save one as a transaction (optionally change title/category/account/tags/person/note by name). 'split': save it as several transactions (parts must add up to the SMS amount). 'dismiss': not a transaction.",
+    description: [
+      'Bank SMS captured on the phone, for review. Each pending SMS carries a suggestion (title, category, tags, person; sometimes a split).',
+      "action 'list': SMS by status (default pending; or confirmed/dismissed/duplicate/all), newest first, optional local from/to dates, page.",
+      "'confirm': save as a transaction. One SMS: id + any changes. Many: items [{id, ...changes}] (each SMS its own changes) or ids [...] to accept each suggestion as is; up to 50.",
+      'Changes are by name: title, type, category, account, to_account (transfers), tags, person (null clears), note, amount, date (local), shares (expenses), parts (save as a split; must add up to the SMS amount).',
+      "'split': one SMS into parts. 'dismiss': not a transaction (id or ids). 'duplicate': the SMS repeats a transaction already saved (id + transaction_id, or items [{id, transaction_id}]; find it with search_transactions).",
+      "'undo': reverse an auto-confirmed SMS (id or ids): its transaction is deleted and the SMS is pending again.",
+      'Many-SMS calls report each SMS separately: one failure does not stop the rest.',
+    ].join(' '),
     parameters: {
-      action: z.enum(['list', 'confirm', 'split', 'dismiss']),
-      id: z.string().optional().describe('SMS id from list (for confirm/split/dismiss).'),
+      action: z.enum(['list', 'confirm', 'split', 'dismiss', 'duplicate', 'undo']),
+      status: z.enum([...SMS_STATUSES, 'all']).optional().describe("list: which SMS (default 'pending')."),
+      from: z.string().optional().describe(`list: received on/after this local date. ${DATE}`),
+      to: z.string().optional().describe(`list: received on/before this local date. ${DATE}`),
       limit: z.number().int().min(1).max(50).optional(),
-      title: z.string().optional(),
-      category: z.string().optional(),
-      account: z.string().optional(),
-      tags: z.array(z.string()).optional(),
-      person: z.string().optional(),
-      note: z.string().optional(),
-      parts: z.array(partSchema).optional().describe('For split: 2+ parts adding up to the SMS amount.'),
+      page: z.number().int().min(1).optional(),
+      id: z.string().optional().describe('One SMS id from list.'),
+      ids: z.array(z.string()).max(MAX_SMS_BATCH).optional().describe('Many SMS ids (confirm as suggested, dismiss, undo).'),
+      items: z.array(smsEditSchema).max(MAX_SMS_BATCH).optional().describe('confirm: [{id, ...changes}]. duplicate: [{id, transaction_id}].'),
+      transaction_id: z.string().optional().describe('duplicate: the saved transaction this SMS repeats.'),
+      ...smsChanges,
     },
     handler: (args: Record<string, unknown>, req: PayloadRequest) =>
-      run(req, async (user) => {
-        if (args.action !== 'list' && !args.id) return { error: `id is required for ${String(args.action)}.` }
-        return smsQueue(req.payload, user, args as SmsQueueArgs)
-      }),
+      run(req, (user) => smsQueue(req.payload, user, args as SmsQueueArgs)),
   },
   {
     name: 'split_transaction',
