@@ -205,6 +205,33 @@ describe('web transactions', () => {
       await payload.delete({ collection: 'people', id: friend.id })
     })
 
+    it('through the real update pipeline: type switch and account switch clear the payer; a foreign account is refused', async () => {
+      const friend = await payload.create({ collection: 'people', data: { name: `Payer3 ${stamp}` } as any, user: me, overrideAccess: false })
+      const l = await loadLookups(payload, me)
+      const cat = l.categories.find((c) => c.parentId && c.type === 'expense')!
+      const inc = l.categories.find((c) => c.parentId && c.type === 'income')!
+      const mk = () => payload.create({ collection: 'transactions', user: me, overrideAccess: false, data: { title: 'pipe', amount: '50', date: '2026-12-06T07:00:00.000Z', type: 'expense', category: cat.id, paidBy: friend.id } as any })
+
+      const a = await mk()
+      const switched = await payload.update({ collection: 'transactions', id: a.id, user: me, overrideAccess: false, depth: 0, data: { type: 'income', category: inc.id, account: l.accounts[0].id } as any })
+      expect(switched.paidBy ?? null).toBeNull()
+      expect(String(switched.account)).toBe(l.accounts[0].id)
+
+      const b = await mk()
+      const back = await payload.update({ collection: 'transactions', id: b.id, user: me, overrideAccess: false, depth: 0, data: { account: l.accounts[0].id } as any })
+      expect(back.paidBy ?? null).toBeNull()
+      expect(String(back.account)).toBe(l.accounts[0].id)
+
+      const theirs = await payload.create({ collection: 'accounts', data: { name: `Theirs ${stamp}` } as any, user: other, overrideAccess: false })
+      await expect(
+        payload.create({ collection: 'transactions', user: me, overrideAccess: false, data: { title: 'x', amount: '5', date: '2026-12-06T07:00:00.000Z', type: 'expense', category: cat.id, account: theirs.id } as any }),
+      ).rejects.toBeTruthy()
+
+      await payload.delete({ collection: 'transactions', where: { id: { in: [a.id, b.id] } } })
+      await payload.delete({ collection: 'accounts', id: theirs.id })
+      await payload.delete({ collection: 'people', id: friend.id })
+    })
+
     it('needs an account or a payer, and a payer only on expenses', async () => {
       const friend = await payload.create({ collection: 'people', data: { name: `Payer2 ${stamp}` } as any, user: me, overrideAccess: false })
       const l = await loadLookups(payload, me)

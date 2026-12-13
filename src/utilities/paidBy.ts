@@ -33,9 +33,11 @@ export function paidByErrors(tx: PaidByInput): { message: string; path: string }
 }
 
 /**
- * Normalises a write in place and returns the rule violations, judged on the stored
- * row merged with the change (so partial updates are checked as a whole):
+ * Normalises a write in place and returns the rule violations. On update Payload has
+ * already filled `data` with the stored values of fields the client left out, so changes
+ * are found by comparing with `originalDoc`, never by a field being missing:
  * - a type switched away from expense drops the payer;
+ * - a newly chosen account on a friend-paid expense switches it back to the account;
  * - a friend-paid expense never keeps an account or transfer target.
  */
 export function applyPaidBy(
@@ -43,9 +45,14 @@ export function applyPaidBy(
   originalDoc?: Record<string, unknown> | null,
 ): { message: string; path: string }[] {
   const merged = { ...(originalDoc ?? {}), ...data } as PaidByInput
-  if (merged.type !== 'expense' && idOrNull(originalDoc?.paidBy) && data.paidBy === undefined) {
-    data.paidBy = null
-    return []
+  const storedPayer = idOrNull(originalDoc?.paidBy)
+  const payerChanged = data.paidBy !== undefined && idOrNull(data.paidBy) !== storedPayer
+  if (storedPayer && !payerChanged) {
+    const accountChosen = idOrNull(data.account) !== null && idOrNull(data.account) !== idOrNull(originalDoc?.account)
+    if (merged.type !== 'expense' || accountChosen) {
+      data.paidBy = null
+      return []
+    }
   }
   if (!idOrNull(merged.paidBy)) return []
   if (merged.type === 'expense') {

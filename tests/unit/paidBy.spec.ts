@@ -44,41 +44,67 @@ describe('idOrNull', () => {
   })
 })
 
+// On update Payload passes `data` already filled from the stored row (beforeValidate
+// fallback), so these tests send full rows, the way the hook really sees them.
 describe('applyPaidBy', () => {
-  it('clears the account and transfer target on a friend-paid expense', () => {
+  const friendPaid = { type: 'expense', title: 'Lunch', account: null, paidBy: 'p1', person: null, shares: [] }
+  const fromAccount = { type: 'expense', title: 'Lunch', account: 'a1', paidBy: null, person: null, shares: [] }
+
+  it('clears the account and transfer target on a new friend-paid expense', () => {
     const data = { type: 'expense', paidBy: 'p1', account: 'a1', toAccount: 'a2' }
     expect(applyPaidBy(data)).toEqual([])
     expect(data).toEqual({ type: 'expense', paidBy: 'p1', account: null, toAccount: null })
   })
 
   it('switching a friend-paid expense to income drops the payer', () => {
-    const data: Record<string, unknown> = { type: 'income', account: 'a1' }
-    expect(applyPaidBy(data, { type: 'expense', paidBy: 'p1', account: null })).toEqual([])
+    const data: Record<string, unknown> = { ...friendPaid, type: 'income', account: 'a1' }
+    expect(applyPaidBy(data, friendPaid)).toEqual([])
     expect(data.paidBy).toBeNull()
     expect(data.account).toBe('a1')
   })
 
-  it('checks a partial update against the stored row', () => {
-    const data: Record<string, unknown> = { person: 'p2' }
-    expect(applyPaidBy(data, { type: 'expense', paidBy: 'p1' })).toEqual([
+  it('choosing an account on a friend-paid expense switches it back to the account', () => {
+    const data: Record<string, unknown> = { ...friendPaid, account: 'a1' }
+    expect(applyPaidBy(data, friendPaid)).toEqual([])
+    expect(data.paidBy).toBeNull()
+    expect(data.account).toBe('a1')
+  })
+
+  it('choosing a payer on an account expense drops the account', () => {
+    const data: Record<string, unknown> = { ...fromAccount, paidBy: 'p1' }
+    expect(applyPaidBy(data, fromAccount)).toEqual([])
+    expect(data.account).toBeNull()
+    expect(data.paidBy).toBe('p1')
+  })
+
+  it('sending both a new payer and an account keeps the payer', () => {
+    const data: Record<string, unknown> = { ...fromAccount, account: 'a2', paidBy: 'p1' }
+    expect(applyPaidBy(data, fromAccount)).toEqual([])
+    expect(data.account).toBeNull()
+  })
+
+  it('a title edit on a friend-paid row keeps it friend-paid', () => {
+    const data: Record<string, unknown> = { ...friendPaid, title: 'Dinner' }
+    expect(applyPaidBy(data, friendPaid)).toEqual([])
+    expect(data.paidBy).toBe('p1')
+    expect(data.account).toBeNull()
+  })
+
+  it('tagging a person on a friend-paid row is an error', () => {
+    expect(applyPaidBy({ ...friendPaid, person: 'p2' }, friendPaid)).toEqual([
       { message: 'An expense paid by a friend cannot also be tagged with a person.', path: 'person' },
     ])
   })
 
-  it('a title edit on a friend-paid row is fine', () => {
-    const data: Record<string, unknown> = { title: 'Lunch' }
-    expect(applyPaidBy(data, { type: 'expense', paidBy: 'p1', account: null })).toEqual([])
-  })
-
-  it('setting income with an explicit payer is an error', () => {
+  it('creating income with a payer is an error', () => {
     expect(applyPaidBy({ type: 'income', paidBy: 'p1' })).toEqual([
       { message: 'Only expenses can be paid by a friend.', path: 'paidBy' },
     ])
   })
 
   it('leaves ordinary transactions alone', () => {
-    const data = { type: 'expense', account: 'a1' }
-    expect(applyPaidBy(data)).toEqual([])
-    expect(data).toEqual({ type: 'expense', account: 'a1' })
+    const data = { ...fromAccount, title: 'x' }
+    expect(applyPaidBy(data, fromAccount)).toEqual([])
+    expect(data).toEqual({ ...fromAccount, title: 'x' })
   })
 })

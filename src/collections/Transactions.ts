@@ -11,7 +11,7 @@ import { isNotSystem } from '../access/isNotSystem'
 import { isAdminOrOwn } from '../access/isAdminOrOwn'
 import { setUserOnCreate } from '../hooks/setUserOnCreate'
 import { userField } from '../fields'
-import { ValidationError } from 'payload'
+import { ValidationError, validations } from 'payload'
 import { scheduleTitleEmbedding, invalidateUserHistoryCache } from '../utilities/ai/user-history'
 import { applyPaidBy } from '../utilities/paidBy'
 
@@ -287,11 +287,17 @@ export const Transactions: CollectionConfig = {
       name: 'account',
       type: 'relationship',
       relationTo: 'accounts',
-      // Required unless a friend paid (see paidBy)
-      validate: ((value, { data }) =>
-        value || ((data as Partial<Transaction>)?.type === 'expense' && (data as Partial<Transaction>)?.paidBy)
-          ? true
-          : 'Choose an account, or who paid.') as RelationshipFieldSingleValidation,
+      // Required unless a friend paid (see paidBy). A custom validate replaces Payload's
+      // default one, so a chosen account still goes through it: that check is what keeps
+      // the account to the user's own (filterOptions).
+      validate: (async (value, options) => {
+        if (!value) {
+          const d = options.data as Partial<Transaction> | undefined
+          return d?.type === 'expense' && d?.paidBy ? true : 'Choose an account, or who paid.'
+        }
+        const self = Transactions.fields.find((f) => 'name' in f && f.name === 'account')
+        return validations.relationship(value, { ...(self as object), ...options } as never)
+      }) as RelationshipFieldSingleValidation,
       filterOptions: ({ user, data }) => {
         if (!user) return false
         if (data?.toAccount)
