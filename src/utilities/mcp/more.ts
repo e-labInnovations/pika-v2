@@ -126,6 +126,7 @@ const errorText = (e: any): string => e?.data?.errors?.map((x: any) => x.message
 async function eachSms<T extends { id: string }>(
   list: T[],
   verb: string,
+  done: string,
   fn: (item: T) => Promise<Record<string, unknown>>,
 ) {
   if (list.length > MAX_SMS_BATCH) return { error: `Up to ${MAX_SMS_BATCH} SMS per call.` }
@@ -137,15 +138,20 @@ async function eachSms<T extends { id: string }>(
       results.push({ id: item.id, status: 'error', errors: [errorText(e)] })
     }
   }
-  const failed = results.filter((r) => r.status === 'error').length
-  return { results, [verb]: results.length - failed, failed }
+  const count = (status: string) => results.filter((r) => r.status === status).length
+  const already = count('already_confirmed')
+  return { results, [verb]: count(done), ...(already ? { already_confirmed: already } : {}), failed: count('error') }
 }
 
 /** Confirms one SMS. Name errors come back as {status: 'error'}; a refused save throws. */
 async function confirmOne(payload: Payload, user: User, ctx: Ctx, edit: SmsEdit) {
   const r = makeResolver(ctx)
   const tz = zoneOf(ctx.timezone)
-  const sms = await payload.findByID({ collection: 'captured-sms', id: edit.id, depth: 0, user, overrideAccess: false })
+  const sms = await payload.findByID({ collection: 'captured-sms', id: edit.id, depth: 0, context: { skipBalance: true }, user, overrideAccess: false })
+  // Retry-safe: a second confirm of the same SMS reports the first one's transaction.
+  if (sms.status === 'confirmed') {
+    return { id: edit.id, status: 'already_confirmed', transaction: sms.transaction ? String(typeof sms.transaction === 'object' ? sms.transaction.id : sms.transaction) : null }
+  }
   const suggestion = (sms.suggestion ?? {}) as { type?: string; parts?: SmsPart[] }
   const parsedType = (sms.parsed as { type?: string } | null)?.type === 'income' ? 'income' : 'expense'
   const type = (edit.type ?? suggestion.type ?? parsedType) as 'expense' | 'income' | 'transfer'
@@ -312,7 +318,7 @@ export async function smsQueue(payload: Payload, user: User, args: SmsQueueArgs)
 
   if (args.action === 'confirm') {
     const { items, ids, action: _a, ...single } = args
-    if (items || ids) return eachSms(items ?? (ids ?? []).map((id) => ({ id })), 'confirmed', (e) => confirmOne(payload, user, ctx, e))
+    if (items || ids) return eachSms(items ?? (ids ?? []).map((id) => ({ id })), 'confirmed', 'confirmed', (e) => confirmOne(payload, user, ctx, e))
     if (!single.id) return { error: 'id, ids or items is required for confirm.' }
     return confirmOne(payload, user, ctx, single as SmsEdit)
   }
@@ -326,7 +332,7 @@ export async function smsQueue(payload: Payload, user: User, args: SmsQueueArgs)
       await act(payload, user, id)
       return { id, status: done }
     }
-    if (args.ids) return eachSms(args.ids.map((id) => ({ id })), args.action === 'dismiss' ? 'dismissed' : 'undone', one)
+    if (args.ids) return eachSms(args.ids.map((id) => ({ id })), args.action === 'dismiss' ? 'dismissed' : 'undone', done, one)
     if (!args.id) return { error: `id or ids is required for ${args.action}.` }
     return one({ id: args.id })
   }
@@ -337,7 +343,7 @@ export async function smsQueue(payload: Payload, user: User, args: SmsQueueArgs)
     await markCapturedSmsDuplicate(payload, user, id, transaction_id)
     return { id, status: 'duplicate', transaction: transaction_id }
   }
-  if (args.items) return eachSms(args.items, 'marked', one)
+  if (args.items) return eachSms(args.items, 'marked', 'duplicate', one)
   if (!args.id) return { error: 'id or items is required for duplicate.' }
   return one({ id: args.id, transaction_id: args.transaction_id })
 }

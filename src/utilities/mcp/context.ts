@@ -23,7 +23,8 @@ const idOf = (v: unknown): string | null =>
   v && typeof v === 'object' ? String((v as { id: unknown }).id) : v ? String(v) : null
 
 export async function loadContext(payload: Payload, user: User): Promise<Ctx> {
-  const as = { user, overrideAccess: false as const, pagination: false as const, depth: 0 }
+  // Names only: skipBalance stops every account and person loading its whole history.
+  const as = { user, overrideAccess: false as const, pagination: false as const, depth: 0, context: { skipBalance: true } }
   const [settings, accounts, cats, tags, people] = await Promise.all([
     payload.find({ collection: 'user-settings', where: { user: { equals: user.id } }, limit: 1, depth: 0, overrideAccess: true }),
     payload.find({ collection: 'accounts', ...as }),

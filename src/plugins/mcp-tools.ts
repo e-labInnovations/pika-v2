@@ -101,7 +101,7 @@ type PikaTool = {
   handler: (args: Record<string, unknown>, req: PayloadRequest) => Promise<{ content: { type: 'text'; text: string }[] }>
 }
 
-export const pikaTools: PikaTool[] = [
+const tools: PikaTool[] = [
   {
     name: 'get_context',
     description:
@@ -252,3 +252,27 @@ export const pikaTools: PikaTool[] = [
     handler: (args: Record<string, unknown>, req: PayloadRequest) => run(req, (user) => manageBudgets(req.payload, user, args as BudgetArgs)),
   },
 ]
+
+/**
+ * One log line per call (tool, action, batch size, duration, outcome), so a call a client
+ * reports as failed can be matched to what the server did.
+ */
+export const pikaTools: PikaTool[] = tools.map((tool) => ({
+  ...tool,
+  handler: async (args, req) => {
+    const started = Date.now()
+    const batch = [args.items, args.ids, args.transactions].find(Array.isArray) as unknown[] | undefined
+    const meta = { msg: 'mcp tool', tool: tool.name, action: args.action, items: batch?.length, user: req.user?.id }
+    try {
+      const res = await tool.handler(args, req)
+      const text = res.content[0]?.text ?? ''
+      const error = text.startsWith('{"error"') ? (JSON.parse(text) as { error: string }).error : undefined
+      req.payload?.logger?.info({ ...meta, ms: Date.now() - started, bytes: text.length, ok: !error, ...(error ? { error } : {}) })
+      return res
+    } catch (e) {
+      req.payload?.logger?.error({ ...meta, ms: Date.now() - started, ok: false, error: (e as Error)?.message })
+      throw e
+    }
+  },
+}))
+

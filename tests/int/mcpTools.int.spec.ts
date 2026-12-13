@@ -1,6 +1,6 @@
 import { getPayload, Payload } from 'payload'
 import config from '@/payload.config'
-import { describe, it, beforeAll, afterAll, expect } from 'vitest'
+import { describe, it, beforeAll, afterAll, expect, vi } from 'vitest'
 import type { User } from '@/payload-types'
 
 const { parseLocalDate, formatLocal } = await import('@/utilities/mcp/time')
@@ -215,6 +215,25 @@ describe('MCP tools', () => {
       expect(await smsStatus(b)).toBe('pending')
     })
 
+    it('retrying a confirm is safe: an SMS already confirmed is reported with its transaction, not as a failure', async () => {
+      const id = await pendingSms('99.00', 19)
+      const first = (await smsQueue(payload, user, { action: 'confirm', items: [{ id, category: food.name }] })) as any
+      const again = (await smsQueue(payload, user, { action: 'confirm', items: [{ id, category: food.name }] })) as any
+      expect(again).toMatchObject({ confirmed: 0, already_confirmed: 1, failed: 0 })
+      expect(again.results[0]).toEqual({ id, status: 'already_confirmed', transaction: first.results[0].transaction })
+      const txs = await payload.find({ collection: 'transactions', where: { and: [{ user: { equals: user.id } }, { amountValue: { equals: 99 } }] }, depth: 0 })
+      expect(txs.totalDocs).toBe(1)
+    })
+
+    it('confirming does not compute account or person balances (no full-history queries)', async () => {
+      const id = await pendingSms('41.00', 20)
+      const find = vi.spyOn(payload, 'find')
+      await smsQueue(payload, user, { action: 'confirm', id, category: food.name, person: `Rony ${stamp}`, shares: [{ person: `Rony ${stamp}`, amount: 10 }] })
+      const fullHistory = find.mock.calls.filter(([a]: any[]) => a?.collection === 'transactions' && a?.pagination === false)
+      find.mockRestore()
+      expect(fullHistory).toHaveLength(0)
+    })
+
     it('bulk confirm by ids uses each suggestion; confirm as a transfer by names', async () => {
       const a = await pendingSms('60.00', 12)
       await payload.update({ collection: 'captured-sms', id: a, data: { suggestion: { title: 'Tea', type: 'expense', category: food.id, tags: [], person: null, toAccount: null } } as any })
@@ -313,6 +332,14 @@ describe('MCP tools', () => {
       const res = await tool.handler(args, { payload, user } as any)
       return JSON.parse(res.content[0].text)
     }
+
+    it('logs every tool call with its duration, action, batch size and outcome', async () => {
+      const info = vi.spyOn(payload.logger, 'info')
+      await call('sms_queue', { action: 'dismiss', ids: ['00000000-0000-0000-0000-000000000000'] })
+      const line = info.mock.calls.map((c) => c[0] as any).find((x) => x?.msg === 'mcp tool')
+      expect(line).toMatchObject({ tool: 'sms_queue', action: 'dismiss', items: 1, ok: true, ms: expect.any(Number) })
+      info.mockRestore()
+    })
 
     it('exposes the task tools', () => {
       expect(pikaTools.map((t) => t.name)).toEqual([

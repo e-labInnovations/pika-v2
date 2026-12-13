@@ -23,8 +23,10 @@ export const People: CollectionConfig = {
     beforeChange: [setUserOnCreate],
     beforeDelete: [preventDeleteIfUsedInTransactions('person', 'shares.person', 'paidBy')],
     afterRead: [
-      async ({ doc, req }) => {
+      async ({ doc, req, context }) => {
         if (!req?.payload || !doc?.id) return doc
+        // Bulk writes (SMS confirm) never read balances; each one loads the whole history.
+        if (context?.skipBalance) return doc
         const balanceData = await calculatePersonBalance(req.payload, doc.id)
         return { ...doc, ...balanceData }
       },

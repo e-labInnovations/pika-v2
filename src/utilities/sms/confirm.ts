@@ -23,10 +23,18 @@ export type ConfirmOverrides = Partial<{
   parts: SmsPart[]
 }>
 
+/** Writes here never need populated docs or account/person balances (each balance reads the whole history). */
+const QUIET = { depth: 0, context: { skipBalance: true } } as const
+
 const idOf = (v: unknown): string | null =>
   v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
 
-const words = (s: string) => new Set(normPayee(s).split(/[^a-z]+/).filter((w) => w.length >= 3))
+const words = (s: string) =>
+  new Set(
+    normPayee(s)
+      .split(/[^a-z]+/)
+      .filter((w) => w.length >= 3),
+  )
 
 /**
  * Whether an SMS payee can safely be remembered as this person: a UPI ID, or a name
@@ -42,16 +50,37 @@ export function payeeBelongsTo(merchant: string, personName: string): boolean {
 /** Adds the SMS payee to the person's UPI IDs / SMS names, so the next SMS finds them. */
 async function learnPayee(payload: Payload, user: User, personId: string, merchant: string | null) {
   if (!merchant) return
-  const person = await payload.findByID({ collection: 'people', id: personId, depth: 0, user, overrideAccess: false })
+  const person = await payload.findByID({
+    ...QUIET,
+    collection: 'people',
+    id: personId,
+    depth: 0,
+    user,
+    overrideAccess: false,
+  })
   const tokens = payeeTokens(person.upiIds)
   if (tokens.includes(normPayee(merchant)) || !payeeBelongsTo(merchant, person.name)) return
   const upiIds = [person.upiIds?.trim(), merchant.trim()].filter(Boolean).join(', ')
-  await payload.update({ collection: 'people', id: personId, data: { upiIds }, user, overrideAccess: false })
+  await payload.update({
+    ...QUIET,
+    collection: 'people',
+    id: personId,
+    data: { upiIds },
+    user,
+    overrideAccess: false,
+  })
 }
 
 async function loadOwn(payload: Payload, user: User, id: string) {
   // Access control applies: a user can only act on their own captured SMS.
-  return payload.findByID({ collection: 'captured-sms', id, depth: 0, user, overrideAccess: false })
+  return payload.findByID({
+    ...QUIET,
+    collection: 'captured-sms',
+    id,
+    depth: 0,
+    user,
+    overrideAccess: false,
+  })
 }
 
 /**
@@ -78,13 +107,22 @@ export async function confirmCapturedSms(
   const category = overrides.category ?? s.category ?? null
   const account = overrides.account ?? idOf(sms.account)
   const toAccount = type === 'transfer' ? (overrides.toAccount ?? s.toAccount ?? null) : null
-  if (!category) throw new APIError('Pick a category before confirming.', 400, { code: 'category_required' })
-  if (!account) throw new APIError('Pick the account this SMS belongs to.', 400, { code: 'account_required' })
-  if (type === 'transfer' && !toAccount) throw new APIError('Pick the account the money went to.', 400, { code: 'to_account_required' })
+  if (!category)
+    throw new APIError('Pick a category before confirming.', 400, { code: 'category_required' })
+  if (!account)
+    throw new APIError('Pick the account this SMS belongs to.', 400, { code: 'account_required' })
+  if (type === 'transfer' && !toAccount)
+    throw new APIError('Pick the account the money went to.', 400, { code: 'to_account_required' })
 
-  const person = type === 'transfer' ? null : overrides.person !== undefined ? overrides.person : s.person ?? null
+  const person =
+    type === 'transfer'
+      ? null
+      : overrides.person !== undefined
+        ? overrides.person
+        : (s.person ?? null)
 
   const tx = await payload.create({
+    ...QUIET,
     collection: 'transactions',
     user,
     overrideAccess: false,
@@ -99,7 +137,7 @@ export async function confirmCapturedSms(
       toAccount,
       person,
       tags: overrides.tags ?? s.tags ?? [],
-      shares: type === 'expense' ? overrides.shares ?? s.shares ?? [] : [],
+      shares: type === 'expense' ? (overrides.shares ?? s.shares ?? []) : [],
       note: overrides.note ?? defaultNote(parsed),
       source: 'sms',
       externalRef: parsed.ref,
@@ -110,6 +148,7 @@ export async function confirmCapturedSms(
   if (parsed.reversalOf) {
     const at = new Date(parsed.reversalOf).getTime()
     const original = await payload.find({
+      ...QUIET,
       collection: 'transactions',
       user,
       overrideAccess: false,
@@ -127,6 +166,7 @@ export async function confirmCapturedSms(
     if (original.docs[0]) {
       linked = String(original.docs[0].id)
       await payload.create({
+        ...QUIET,
         collection: 'transaction-links',
         user,
         overrideAccess: false,
@@ -138,6 +178,7 @@ export async function confirmCapturedSms(
   if (person) await learnPayee(payload, user, person, parsed.merchant)
 
   await payload.update({
+    ...QUIET,
     collection: 'captured-sms',
     id,
     user,
@@ -163,13 +204,15 @@ async function confirmSplit(
   overrides: ConfirmOverrides,
 ): Promise<{ transaction: string; linked: string | null }> {
   const type = overrides.type ?? s.type ?? parsed.type
-  if (type === 'transfer') throw new APIError("A transfer can't be split.", 400, { code: 'split_transfer' })
+  if (type === 'transfer')
+    throw new APIError("A transfer can't be split.", 400, { code: 'split_transfer' })
   checkPartsTotal(parts, parsed.amount)
   if (parts.some((p) => !p.category)) {
     throw new APIError('Pick a category for every part.', 400, { code: 'category_required' })
   }
   const account = overrides.account ?? idOf(sms.account)
-  if (!account) throw new APIError('Pick the account this SMS belongs to.', 400, { code: 'account_required' })
+  if (!account)
+    throw new APIError('Pick the account this SMS belongs to.', 400, { code: 'account_required' })
 
   const date = overrides.date ?? parsed.occurredAt ?? (sms.receivedAt as string)
   const note = overrides.note ?? defaultNote(parsed)
@@ -177,6 +220,7 @@ async function confirmSplit(
   try {
     for (const [i, p] of parts.entries()) {
       const tx = await payload.create({
+        ...QUIET,
         collection: 'transactions',
         user,
         overrideAccess: false,
@@ -184,7 +228,7 @@ async function confirmSplit(
           title: p.title?.trim() || 'Transaction',
           amount: p.amount,
           date,
-          attachments: i === 0 ? overrides.attachments ?? [] : [],
+          attachments: i === 0 ? (overrides.attachments ?? []) : [],
           type,
           category: p.category,
           account,
@@ -201,17 +245,26 @@ async function confirmSplit(
     }
   } catch (e) {
     for (const txId of created) {
-      await payload.delete({ collection: 'transactions', id: txId, user, overrideAccess: false }).catch(() => {})
+      await payload
+        .delete({ ...QUIET, collection: 'transactions', id: txId, user, overrideAccess: false })
+        .catch(() => {})
     }
     throw e
   }
 
   await payload.update({
+    ...QUIET,
     collection: 'captured-sms',
     id,
     user,
     overrideAccess: false,
-    data: { status: 'confirmed', transaction: created[0], parts: created, account, autoUndone: false } as any,
+    data: {
+      status: 'confirmed',
+      transaction: created[0],
+      parts: created,
+      account,
+      autoUndone: false,
+    } as any,
   })
   return { transaction: created[0], linked: null }
 }
@@ -220,24 +273,44 @@ async function confirmSplit(
  * Reverses an auto-confirm: deletes the transaction it created and puts the SMS back
  * in the pending queue. The merchant stops being auto-confirmed until confirmed again.
  */
-export async function undoAutoConfirmedSms(payload: Payload, user: User, id: string): Promise<void> {
+export async function undoAutoConfirmedSms(
+  payload: Payload,
+  user: User,
+  id: string,
+): Promise<void> {
   const sms = await loadOwn(payload, user, id)
-  if (!sms.autoConfirmed || sms.status !== 'confirmed') throw new APIError('This SMS was not added automatically.', 409)
+  if (!sms.autoConfirmed || sms.status !== 'confirmed')
+    throw new APIError('This SMS was not added automatically.', 409)
   const tx = idOf(sms.transaction)
   await payload.update({
+    ...QUIET,
     collection: 'captured-sms',
     id,
     user,
     overrideAccess: false,
     data: { status: 'pending', transaction: null, autoConfirmed: false, autoUndone: true },
   })
-  if (tx) await payload.delete({ collection: 'transactions', id: tx, user, overrideAccess: false })
+  if (tx)
+    await payload.delete({
+      ...QUIET,
+      collection: 'transactions',
+      id: tx,
+      user,
+      overrideAccess: false,
+    })
 }
 
 export async function dismissCapturedSms(payload: Payload, user: User, id: string): Promise<void> {
   const sms = await loadOwn(payload, user, id)
   if (sms.status === 'confirmed') throw new APIError('This SMS is already confirmed.', 409)
-  await payload.update({ collection: 'captured-sms', id, user, overrideAccess: false, data: { status: 'dismissed' } })
+  await payload.update({
+    ...QUIET,
+    collection: 'captured-sms',
+    id,
+    user,
+    overrideAccess: false,
+    data: { status: 'dismissed' },
+  })
 }
 
 /**
@@ -245,15 +318,35 @@ export async function dismissCapturedSms(payload: Payload, user: User, id: strin
  * duplicate of that one, and gives the transaction the bank reference if it had none,
  * so statement import matches it.
  */
-export async function markCapturedSmsDuplicate(payload: Payload, user: User, id: string, transactionId: string): Promise<void> {
+export async function markCapturedSmsDuplicate(
+  payload: Payload,
+  user: User,
+  id: string,
+  transactionId: string,
+): Promise<void> {
   const sms = await loadOwn(payload, user, id)
   if (sms.status !== 'pending') throw new APIError('This SMS is already handled.', 409)
-  const tx = await payload.findByID({ collection: 'transactions', id: transactionId, depth: 0, user, overrideAccess: false })
+  const tx = await payload.findByID({
+    ...QUIET,
+    collection: 'transactions',
+    id: transactionId,
+    depth: 0,
+    user,
+    overrideAccess: false,
+  })
   const ref = (sms.parsed as { ref?: string | null } | null)?.ref
   if (ref && !tx.externalRef) {
-    await payload.update({ collection: 'transactions', id: tx.id, data: { externalRef: ref }, user, overrideAccess: false })
+    await payload.update({
+      ...QUIET,
+      collection: 'transactions',
+      id: tx.id,
+      data: { externalRef: ref },
+      user,
+      overrideAccess: false,
+    })
   }
   await payload.update({
+    ...QUIET,
     collection: 'captured-sms',
     id,
     user,
