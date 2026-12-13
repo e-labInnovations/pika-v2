@@ -1,5 +1,5 @@
 import type { Payload } from 'payload'
-import { findSplitPaybackIds } from './calculatePersonBalance'
+import { findSplitPaybackIds, paidByOf } from './calculatePersonBalance'
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -130,6 +130,15 @@ export async function calculateMonthlyPeople(
     }
   }
 
+  // Expenses a friend paid for you: you owe them (same rule as Person.balance)
+  for (const tx of allTimeTxResult.docs) {
+    const payer = paidByOf(tx)
+    if (!payer) continue
+    allTimeBalance[payer] = (allTimeBalance[payer] ?? 0) + parseFloat((tx.amount as string) || '0')
+    const date = tx.date as string
+    if (date && (!lastTxAt[payer] || date > lastTxAt[payer])) lastTxAt[payer] = date
+  }
+
   // Monthly stats per person
   type MonthStats = {
     expenseSum: number; expenseCount: number
@@ -159,6 +168,15 @@ export async function calculateMonthlyPeople(
         s.expenseSum += amt; s.expenseCount++
         record(s, amt)
       }
+    }
+
+    // An expense a friend paid for you counts as received from them
+    const payer = paidByOf(tx)
+    if (payer) {
+      const amt = parseFloat((tx.amount as string) || '0')
+      const s = stat(payer)
+      s.incomeSum += amt; s.incomeCount++
+      record(s, amt)
     }
 
     const personId =

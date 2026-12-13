@@ -1,4 +1,5 @@
 import type { Payload } from 'payload'
+import { idOrNull } from './paidBy'
 
 export type OpenShare = {
   transaction: string
@@ -44,7 +45,20 @@ export type SharePayback = {
   date?: string | null
 }
 
+/** An expense this person paid for you (`transactions.paidBy`). */
+export type PaidForEntry = {
+  transaction: string
+  title: string
+  amount: string | number
+  date?: string | null
+}
+
 type ShareRow = { person?: unknown; amount?: string | number | null }
+
+/** Who paid this expense for you, if a friend did. */
+export function paidByOf(tx: { type?: string | null; paidBy?: unknown }): string | null {
+  return tx.type === 'expense' ? idOrNull(tx.paidBy) : null
+}
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000
 const num = (v: unknown) => parseFloat(String(v ?? '')) || 0
@@ -64,11 +78,13 @@ export function sharesFor(shares: ShareRow[] | null | undefined, personId: strin
  * - expense tagged with the person → −amount (they owe you)
  * - a share of a shared expense → −share (they owe you); their payback, linked to that
  *   expense and tagged with them, is an ordinary income and cancels it.
+ * - an expense they paid for you (`paidFor`) → +amount (you owe them), counted as received.
  */
 export function sumPersonBalance(
   txs: BalanceTx[],
   splitPaybackIds: ReadonlySet<string> = new Set(),
   shares: ShareEntry[] = [],
+  paidFor: PaidForEntry[] = [],
 ): Omit<PersonBalanceResult, 'totalTransactions' | 'openShares'> {
   let balance = 0
   let totalSpent = 0
@@ -95,6 +111,13 @@ export function sumPersonBalance(
     balance -= amount
     totalSpent += amount
     track(s.date)
+  }
+
+  for (const p of paidFor) {
+    const amount = num(p.amount)
+    balance += amount
+    totalReceived += amount
+    track(p.date)
   }
 
   return {
@@ -147,24 +170,28 @@ export async function calculatePersonBalance(
   payload: Payload,
   personId: string,
 ): Promise<PersonBalanceResult> {
-  const [result, shared] = await Promise.all([
+  const all = { limit: 0, depth: 0, pagination: false } as const
+  const [result, shared, paid] = await Promise.all([
     payload.find({
       collection: 'transactions',
       where: {
         and: [{ person: { equals: personId } }, { type: { not_equals: 'transfer' } }],
       },
-      limit: 0,
-      depth: 0,
-      pagination: false,
+      ...all,
     }),
     payload.find({
       collection: 'transactions',
       where: {
         and: [{ 'shares.person': { equals: personId } }, { type: { equals: 'expense' } }],
       },
-      limit: 0,
-      depth: 0,
-      pagination: false,
+      ...all,
+    }),
+    payload.find({
+      collection: 'transactions',
+      where: {
+        and: [{ paidBy: { equals: personId } }, { type: { equals: 'expense' } }],
+      },
+      ...all,
     }),
   ])
 
@@ -172,6 +199,7 @@ export async function calculatePersonBalance(
   const { splitPaybackIds, sharePaybacks } = await classifyPaybacks(
     payload,
     incomes.map((tx) => ({ id: String(tx.id), person: personId, amount: tx.amount, date: tx.date as string })),
+    paid.docs.map((tx) => ({ id: String(tx.id), person: personId, amount: tx.amount, date: tx.date as string })),
   )
 
   const shares: ShareEntry[] = shared.docs.flatMap((tx) =>
@@ -182,37 +210,74 @@ export async function calculatePersonBalance(
       date: tx.date as string,
     })),
   )
-  const ownIds = new Set(result.docs.map((tx) => String(tx.id)))
+  const paidFor: PaidForEntry[] = paid.docs.map((tx) => ({
+    transaction: String(tx.id),
+    title: tx.title as string,
+    amount: tx.amount,
+    date: tx.date as string,
+  }))
+  const ids = new Set([...result.docs, ...shared.docs, ...paid.docs].map((tx) => String(tx.id)))
 
   return {
-    ...sumPersonBalance(result.docs as BalanceTx[], splitPaybackIds, shares),
-    totalTransactions: result.totalDocs + shared.docs.filter((tx) => !ownIds.has(String(tx.id))).length,
+    ...sumPersonBalance(result.docs as BalanceTx[], splitPaybackIds, shares, paidFor),
+    totalTransactions: ids.size,
     openShares: computeOpenShares(shares, sharePaybacks),
   }
 }
 
 type IncomeRef = { id: string; person: string; amount?: string | number | null; date?: string | null }
+type LinkRef = { from: unknown; to: unknown }
+type TargetRef = { id: unknown; person?: unknown; shares?: unknown }
 
 /**
- * Sorts incomes linked as `repaid`/`returned` to an expense:
- *  - `sharePaybacks`: the expense holds a share for the income's person, so the income
- *    pays that share back (counts normally, and reduces the open share).
- *  - `splitPaybackIds`: the expense has no share for them and is not tagged with them —
- *    an old-style split payback that settles itself and adds nothing to the balance.
- * A link to a deleted expense is in neither, so that income keeps counting.
+ * Sorts paybacks linked as `repaid`/`returned` to an expense (pure; see classifyPaybacks):
+ *  - `sharePaybacks`: the expense holds a share for the payback's person, so it pays that
+ *    share back. Both incomes and expenses the friend paid for you (`paidFor`) count.
+ *  - `splitPaybackIds`: an income whose expense has no share for them and is not tagged
+ *    with them — an old-style split payback that settles itself and adds nothing to the
+ *    balance. Friend-paid expenses are never treated this way.
+ * A link to a missing expense is in neither, so that payback keeps counting.
  */
+export function sortPaybacks(
+  incomes: IncomeRef[],
+  paidFor: IncomeRef[],
+  links: LinkRef[],
+  targets: TargetRef[],
+): { splitPaybackIds: Set<string>; sharePaybacks: SharePayback[] } {
+  const incomeById = new Map(incomes.map((i) => [i.id, i]))
+  const paidById = new Map(paidFor.map((i) => [i.id, i]))
+  const target = new Map(targets.map((t) => [String(t.id), t]))
+
+  const splitPaybackIds = new Set<string>()
+  const sharePaybacks: SharePayback[] = []
+  for (const l of links) {
+    const fromId = idOf(l.from)
+    const ref = incomeById.get(fromId) ?? paidById.get(fromId)
+    const t = target.get(idOf(l.to))
+    if (!ref || !t) continue
+    if (sharesFor(t.shares as ShareRow[], ref.person).length > 0) {
+      sharePaybacks.push({ income: ref.id, transaction: String(t.id), amount: ref.amount ?? 0, date: ref.date })
+    } else if (incomeById.has(fromId) && (t.person ? idOf(t.person) : null) !== ref.person) {
+      splitPaybackIds.add(ref.id)
+    }
+  }
+  return { splitPaybackIds, sharePaybacks }
+}
+
+/** Loads the `repaid`/`returned` links of these paybacks and their targets, then sorts them. */
 export async function classifyPaybacks(
   payload: Payload,
   incomes: IncomeRef[],
+  paidFor: IncomeRef[] = [],
 ): Promise<{ splitPaybackIds: Set<string>; sharePaybacks: SharePayback[] }> {
   const empty = { splitPaybackIds: new Set<string>(), sharePaybacks: [] as SharePayback[] }
-  if (incomes.length === 0) return empty
-  const byId = new Map(incomes.map((i) => [i.id, i]))
+  const fromIds = [...incomes, ...paidFor].map((i) => i.id)
+  if (fromIds.length === 0) return empty
 
   const links = await payload.find({
     collection: 'transaction-links',
     where: {
-      and: [{ from: { in: [...byId.keys()] } }, { type: { in: ['repaid', 'returned'] } }],
+      and: [{ from: { in: fromIds } }, { type: { in: ['repaid', 'returned'] } }],
     },
     limit: 0,
     depth: 0,
@@ -227,21 +292,7 @@ export async function classifyPaybacks(
     depth: 0,
     pagination: false,
   })
-  const target = new Map(targets.docs.map((t) => [String(t.id), t]))
-
-  const splitPaybackIds = new Set<string>()
-  const sharePaybacks: SharePayback[] = []
-  for (const l of links.docs) {
-    const income = byId.get(idOf(l.from))
-    const t = target.get(idOf(l.to))
-    if (!income || !t) continue
-    if (sharesFor(t.shares as ShareRow[], income.person).length > 0) {
-      sharePaybacks.push({ income: income.id, transaction: String(t.id), amount: income.amount ?? 0, date: income.date })
-    } else if ((t.person ? idOf(t.person) : null) !== income.person) {
-      splitPaybackIds.add(income.id)
-    }
-  }
-  return { splitPaybackIds, sharePaybacks }
+  return sortPaybacks(incomes, paidFor, links.docs, targets.docs)
 }
 
 /** Old-style split paybacks among the given incomes. Used by the monthly people analytics. */

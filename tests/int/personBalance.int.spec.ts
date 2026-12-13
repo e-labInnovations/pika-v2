@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeOpenShares, sharesFor, sumPersonBalance } from '@/utilities/calculatePersonBalance'
+import { computeOpenShares, paidByOf, sharesFor, sortPaybacks, sumPersonBalance } from '@/utilities/calculatePersonBalance'
 
 const tx = (id: string, type: string, amount: string, date = '2026-01-01T00:00:00.000Z') => ({ id, type, amount, date })
 
@@ -77,5 +77,60 @@ describe('shares', () => {
     expect(sharesFor(rows, 'rony')).toHaveLength(2)
     expect(sharesFor(rows, 'meera')).toHaveLength(1)
     expect(sharesFor(null, 'rony')).toEqual([])
+  })
+})
+
+const paid = (transaction: string, amount: string, date = '2026-01-01T00:00:00.000Z') => ({ transaction, title: transaction, amount, date })
+
+describe('paid by a friend', () => {
+  it('lowers what they owe and counts as received', () => {
+    // Lent Ashar 1000; he paid my 200 lunch.
+    const r = sumPersonBalance([tx('loan', 'expense', '1000')], new Set(), [], [paid('lunch', '200')])
+    expect(r.balance).toBe(-800)
+    expect(r.totalSummary.totalReceived).toBe(200)
+  })
+
+  it('flips to me owing them when nothing was owed', () => {
+    expect(sumPersonBalance([], new Set(), [], [paid('lunch', '200')]).balance).toBe(200)
+  })
+
+  it('my settle-up payment clears it', () => {
+    expect(sumPersonBalance([tx('back', 'expense', '200')], new Set(), [], [paid('lunch', '200')]).balance).toBe(0)
+  })
+
+  it('tracks its date as the latest activity', () => {
+    const r = sumPersonBalance([tx('a', 'expense', '1', '2026-01-01T00:00:00.000Z')], new Set(), [], [paid('lunch', '1', '2026-05-01T00:00:00.000Z')])
+    expect(r.lastTransactionAt).toBe('2026-05-01T00:00:00.000Z')
+  })
+
+  it('paidByOf reads the payer of an expense only', () => {
+    expect(paidByOf({ type: 'expense', paidBy: { id: 'p1' } })).toBe('p1')
+    expect(paidByOf({ type: 'expense', paidBy: 'p1' })).toBe('p1')
+    expect(paidByOf({ type: 'income', paidBy: 'p1' })).toBeNull()
+    expect(paidByOf({ type: 'expense' })).toBeNull()
+  })
+})
+
+describe('sortPaybacks', () => {
+  const ref = (id: string, amount = '200') => ({ id, person: 'ashar', amount, date: '2026-02-01T00:00:00.000Z' })
+  const dinner = { id: 'dinner', person: null, shares: [{ person: 'ashar', amount: '300' }] }
+  const coffee = { id: 'coffee', person: null, shares: [] }
+
+  it('a friend-paid expense linked to their share pays that share', () => {
+    const r = sortPaybacks([], [ref('lunch')], [{ from: 'lunch', to: 'dinner' }], [dinner])
+    expect(r.sharePaybacks).toEqual([{ income: 'lunch', transaction: 'dinner', amount: '200', date: '2026-02-01T00:00:00.000Z' }])
+    expect(r.splitPaybackIds.size).toBe(0)
+  })
+
+  it('a friend-paid expense linked to something without their share is never an old-style split payback', () => {
+    const r = sortPaybacks([], [ref('lunch')], [{ from: 'lunch', to: 'coffee' }], [coffee])
+    expect(r.sharePaybacks).toEqual([])
+    expect(r.splitPaybackIds.size).toBe(0)
+  })
+
+  it('incomes keep their existing rules', () => {
+    const r = sortPaybacks([ref('back'), ref('old')], [], [{ from: 'back', to: 'dinner' }, { from: 'old', to: 'coffee' }], [dinner, coffee])
+    expect(r.sharePaybacks.map((p) => p.income)).toEqual(['back'])
+    expect([...r.splitPaybackIds]).toEqual(['old'])
   })
 })
