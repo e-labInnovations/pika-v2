@@ -924,7 +924,7 @@ export interface PayloadMcpApiKey {
      */
     addTransactions?: boolean | null;
     /**
-     * Change 1–50 transactions by id (from search_transactions). Only the fields given change. Names and LOCAL dates as in add_transactions; person: "" clears it.
+     * Change 1–50 transactions by id (from search_transactions). Only the fields given change. Names and LOCAL dates as in add_transactions; person: "" or paid_by: "" clears it.
      */
     updateTransactions?: boolean | null;
     /**
