@@ -27,6 +27,21 @@ describe('edit form → changes', () => {
     expect(formToEdit({ ...original, person: '', shares: [{ person: 'p9', amount: '40' }] }, original)).toEqual({ shares: [{ person: 'p9', amount: 40 }] })
     expect(formToEdit({ ...original, person: '', shares: [] }, original)).toEqual({ shares: [] })
   })
+  it('switching to paid by a friend sends the payer only (the account is dropped server-side)', () => {
+    const o = { ...original, paidBy: null }
+    expect(formToEdit({ ...o, person: '', shares: o.shares, account: '', paidBy: 'p1' }, o)).toEqual({ paidBy: 'p1' })
+  })
+
+  it('switching back to an account clears the payer', () => {
+    const o = { ...original, account: null, paidBy: 'p1' }
+    expect(formToEdit({ ...o, person: '', shares: o.shares, account: 'a1', paidBy: '' }, o)).toEqual({ account: 'a1', paidBy: null })
+  })
+
+  it('a title edit on a friend-paid row leaves account and payer alone', () => {
+    const o = { ...original, account: null, paidBy: 'p1' }
+    expect(formToEdit({ title: 'Dinner' }, o)).toEqual({ title: 'Dinner' })
+  })
+
   it('sends attachments only when the set changed', () => {
     const o = { ...original, attachments: ['m1', 'm2'] }
     expect(formToEdit({ ...o, person: '', shares: o.shares, attachments: ['m2', 'm1'] }, o)).toEqual({})

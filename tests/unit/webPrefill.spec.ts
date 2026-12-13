@@ -28,6 +28,7 @@ describe('AI result → add form', () => {
       account: 'a1',
       toAccount: null,
       person: 'p1',
+      paidBy: null,
       tags: ['t1', 't2'],
       shares: [{ person: 'p2', amount: '100.00' }],
       note: 'with team',
@@ -44,9 +45,16 @@ describe('AI result → add form', () => {
       account: null,
       toAccount: null,
       person: null,
+      paidBy: null,
       tags: [],
       shares: [],
       note: '',
     })
+  })
+
+  it('carries who paid and no account', () => {
+    const p = toPrefill({ type: 'expense', paidBy: { id: 'p1' }, account: null }, 'Asia/Kolkata')
+    expect(p.paidBy).toBe('p1')
+    expect(p.account).toBeNull()
   })
 })

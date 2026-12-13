@@ -180,6 +180,42 @@ describe('web transactions', () => {
     })
   })
 
+  describe('paid by a friend', () => {
+    it('adds a friend-paid expense with no account, moves their balance, and switches back to an account', async () => {
+      const friend = await payload.create({ collection: 'people', data: { name: `Payer ${stamp}` } as any, user: me, overrideAccess: false })
+      const l = await loadLookups(payload, me)
+      const cat = l.categories.find((c) => c.parentId && c.type === 'expense')!
+      const made = (await createTransaction(payload, me, { type: 'expense', title: `Lunch ${stamp}`, amount: 200, date: '2026-12-06 13:00', category: cat.id, account: null, paidBy: String(friend.id), tags: [] }, TZ)) as { id: string }
+      expect(made).toHaveProperty('id')
+      let t = await payload.findByID({ collection: 'transactions', id: made.id, depth: 0 })
+      expect(t.account ?? null).toBeNull()
+      expect(String(t.paidBy)).toBe(String(friend.id))
+      const person = await payload.findByID({ collection: 'people', id: friend.id, depth: 0 })
+      expect((person as any).balance).toBe(200)
+
+      expect(await editTransaction(payload, me, made.id, { account: l.accounts[0].id, paidBy: null }, TZ)).toEqual({ ok: true })
+      t = await payload.findByID({ collection: 'transactions', id: made.id, depth: 0 })
+      expect(String(t.account)).toBe(l.accounts[0].id)
+      expect(t.paidBy ?? null).toBeNull()
+
+      expect(await editTransaction(payload, me, made.id, { paidBy: String(friend.id) }, TZ)).toEqual({ ok: true })
+      t = await payload.findByID({ collection: 'transactions', id: made.id, depth: 0 })
+      expect(t.account ?? null).toBeNull()
+      await payload.delete({ collection: 'transactions', id: made.id })
+      await payload.delete({ collection: 'people', id: friend.id })
+    })
+
+    it('needs an account or a payer, and a payer only on expenses', async () => {
+      const friend = await payload.create({ collection: 'people', data: { name: `Payer2 ${stamp}` } as any, user: me, overrideAccess: false })
+      const l = await loadLookups(payload, me)
+      const cat = l.categories.find((c) => c.parentId && c.type === 'expense')!
+      const base = { type: 'expense' as const, title: 'paid test', amount: 100, date: '2026-12-06 13:00', category: cat.id, tags: [] }
+      expect(await createTransaction(payload, me, { ...base, account: null }, TZ)).toEqual({ error: 'Choose an account, or who paid.' })
+      expect(await createTransaction(payload, me, { ...base, paidBy: String(friend.id), shares: [{ person: String(friend.id), amount: 10 }] }, TZ)).toEqual({ error: 'An expense paid by a friend has no split shares.' })
+      await payload.delete({ collection: 'people', id: friend.id })
+    })
+  })
+
   describe('split with people', () => {
     it('adds an expense with shares, and edits them', async () => {
       const friend = await payload.create({ collection: 'people', data: { name: `Friend ${stamp}` } as any, user: me, overrideAccess: false })

@@ -10,6 +10,8 @@ export type Prefill = {
   account: string | null
   toAccount: string | null
   person: string | null
+  /** The friend who paid; the form then hides the account. */
+  paidBy: string | null
   tags: string[]
   shares: { person: string; amount: string }[]
   note: string
@@ -31,6 +33,7 @@ export function toPrefill(d: Record<string, unknown>, tz: string): Prefill {
     account: idOf(d.account),
     toAccount: idOf(d.toAccount),
     person: idOf(d.person),
+    paidBy: type === 'expense' ? idOf(d.paidBy) : null,
     tags: (Array.isArray(d.tags) ? d.tags : []).map(idOf).filter((x): x is string => !!x),
     shares: (Array.isArray(d.shares) ? d.shares : [])
       .map((s) => ({ person: idOf((s as { person?: unknown }).person) ?? '', amount: Number((s as { amount?: unknown }).amount).toFixed(2) }))

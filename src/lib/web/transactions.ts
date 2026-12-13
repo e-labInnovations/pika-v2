@@ -97,6 +97,8 @@ export type TxEdit = {
   tags?: string[]
   person?: string | null
   account?: string
+  /** The friend who paid this expense; null goes back to an account. */
+  paidBy?: string | null
   /** Friends' shares of an expense; [] removes them. */
   shares?: Share[]
   /** Media ids (the user's own uploads); [] removes them. */
@@ -138,6 +140,14 @@ export async function editTransaction(payload: Payload, user: User, id: string, 
   if (input.tags !== undefined) data.tags = input.tags
   if (input.person !== undefined) data.person = input.person
   if (input.account !== undefined) data.account = input.account
+  if (input.paidBy !== undefined) {
+    if (input.paidBy !== null) {
+      if (!isId(input.paidBy)) return { error: 'Choose one of your people.' }
+      const payer = await payload.find({ collection: 'people', where: { and: [{ user: { equals: user.id } }, { id: { equals: input.paidBy } }] }, limit: 1, depth: 0, user, overrideAccess: false })
+      if (!payer.docs.length) return { error: 'Choose one of your people.' }
+    }
+    data.paidBy = input.paidBy
+  }
   if (input.shares !== undefined) {
     if (!Array.isArray(input.shares) || !input.shares.every((x) => isId(x?.person))) return { error: 'Split only with your own people.' }
     if (input.shares.length) {
@@ -167,7 +177,10 @@ export type TxNew = {
   /** Local time: "YYYY-MM-DD HH:mm". */
   date: string
   category: string
-  account: string
+  /** Empty when a friend paid (`paidBy`). */
+  account?: string | null
+  /** The friend who paid this expense for you; no account is used. */
+  paidBy?: string | null
   toAccount?: string | null
   person?: string | null
   tags: string[]
@@ -204,7 +217,13 @@ export async function createTransaction(payload: Payload, user: User, input: TxN
   const has = (list: LookupItem[], id?: string | null) => !!id && list.some((x) => x.id === id)
   const cat = l.categories.find((c) => c.id === input.category)
   if (!cat || !cat.parentId || cat.type !== input.type) return { error: `Choose a ${input.type} category.` }
-  if (!has(l.accounts, input.account)) return { error: 'Choose one of your accounts.' }
+  if (input.paidBy) {
+    if (input.type !== 'expense') return { error: 'Only expenses can be paid by a friend.' }
+    if (!has(l.people, input.paidBy)) return { error: 'Choose one of your people.' }
+    if (input.person) return { error: 'An expense paid by a friend cannot also be tagged with a person.' }
+    if (input.shares?.length) return { error: 'An expense paid by a friend has no split shares.' }
+  } else if (!input.account) return { error: 'Choose an account, or who paid.' }
+  else if (!has(l.accounts, input.account)) return { error: 'Choose one of your accounts.' }
   if (input.type === 'transfer') {
     if (!has(l.accounts, input.toAccount)) return { error: 'Choose the account the money goes to.' }
     if (input.toAccount === input.account) return { error: 'The two accounts must be different.' }
@@ -231,7 +250,7 @@ export async function createTransaction(payload: Payload, user: User, input: TxN
         amount: String(input.amount),
         date,
         category: input.category,
-        account: input.account,
+        ...(input.paidBy ? { paidBy: input.paidBy } : { account: input.account }),
         ...(input.type === 'transfer' ? { toAccount: input.toAccount } : input.person ? { person: input.person } : {}),
         tags: input.tags,
         ...(attachments.length ? { attachments } : {}),
