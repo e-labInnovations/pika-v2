@@ -4,6 +4,7 @@ import { processTextToTransaction } from '../ai/service'
 import type { ParsedSms } from './parse'
 import type { SmsSuggestion } from './ingest'
 import { confirmCapturedSms, type ConfirmOverrides } from './confirm'
+import { buildSummaries, type SmsSummary } from './summary'
 
 export type ReplyResult = {
   /** `added`: confirmed into `transaction`; `updated`: the suggestion now reflects the reply. */
@@ -12,6 +13,8 @@ export type ReplyResult = {
   /** `updated` only: whether one tap (Add) can confirm it. */
   complete?: boolean
   summary: { amount: string; type: ParsedSms['type']; title: string; category: string | null }
+  /** The whole notification card after the reply (person, tags, split …), so the phone redraws it as it now is. */
+  card?: SmsSummary
 }
 
 export const idOf = (v: unknown): string | null =>
@@ -86,6 +89,14 @@ export async function replyToSms(payload: Payload, user: User, id: string, text:
   })
   const action = settings.docs[0]?.smsReplyAction ?? 'add'
 
+  // Best effort: without it the phone keeps its old card with the fields above.
+  const card = async (isComplete: boolean): Promise<{ card?: SmsSummary }> => {
+    const built = await buildSummaries(payload, userId, [
+      { parsed, suggestion, account, receivedAt: String(sms.receivedAt), complete: isComplete },
+    ]).catch(() => null)
+    return built?.[0] ? { card: built[0] } : {}
+  }
+
   if (action === 'add' && complete) {
     const overrides: ConfirmOverrides = {
       title: suggestion.title,
@@ -98,7 +109,7 @@ export async function replyToSms(payload: Payload, user: User, id: string, text:
       shares,
     }
     const { transaction } = await confirmCapturedSms(payload, user, id, overrides)
-    return { status: 'added', transaction, summary }
+    return { status: 'added', transaction, summary, ...(await card(false)) }
   }
 
   await payload.update({
@@ -108,5 +119,5 @@ export async function replyToSms(payload: Payload, user: User, id: string, text:
     overrideAccess: false,
     data: { suggestion, ...(account ? { account } : {}) },
   })
-  return { status: 'updated', complete, summary }
+  return { status: 'updated', complete, summary, ...(await card(complete)) }
 }

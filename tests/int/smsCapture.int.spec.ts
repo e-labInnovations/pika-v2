@@ -156,7 +156,7 @@ describe('SMS capture flow', () => {
       { sender: F, body: upi('500.00', 'ELIZ@OKAXIS', '627100000201', '01Oct26 10:00'), receivedAt: '2026-10-01T04:30:30Z' },
     ])
     const s1 = await payload.findByID({ collection: 'captured-sms', id: r1.id!, depth: 0 })
-    expect(s1.suggestion).toMatchObject({ person: eliz.id, title: 'Paid Elizebeth Shaji' })
+    expect(s1.suggestion).toMatchObject({ person: eliz.id, title: 'Payment - Elizebeth Shaji' })
 
     // Picking Ashar for a payment to "ASHAR M" teaches that name; a shop paid for him does not.
     const [r2, r3] = await ingestSms(payload, String(user.id), [

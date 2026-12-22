@@ -1,13 +1,28 @@
 import { createHash } from 'crypto'
 import type { Payload } from 'payload'
-import { looksFinancial, parseSms, providerForSender, type ParsedSms } from './parse'
+import { isUpiAppSender, looksFinancial, parseMandateSetup, parseSms, providerForSender, type ParsedSms } from './parse'
+import { reminderFromMandate } from './mandate'
+import { refineUpiCredit } from './upiApps'
 import type { User } from '@/payload-types'
 import { findPossibleDuplicates } from '../duplicates'
 import { fixMealWord, refreshTitleMonth, userTimeZone } from './mealTitle'
 import { historySplit, type SmsPart } from './split'
-import { isConfidentPrediction, predictCategoryFromHistory } from '../ai/user-history'
+import { isConfidentPrediction, nearestHistory, predictCategoryFromHistory } from '../ai/user-history'
 import { eligible, isTrusted, loadAutoConfirmSettings, type AutoConfirmSettings } from './autoConfirm'
 import { confirmCapturedSms } from './confirm'
+import {
+  categoryPicks,
+  isMultiPurpose,
+  loadPayeeHistory,
+  mostFrequentCategory,
+  usualPerson,
+  purposePicks,
+  type PastUse,
+  type PicksKind,
+  type SmsPick,
+} from './picks'
+import { guessNewMerchant } from './newMerchant'
+import { buildSummaries, plainSummary, type SmsSummary, type SummaryDraft } from './summary'
 
 export type IncomingSms = { sender: string; body: string; receivedAt: string }
 
@@ -28,6 +43,9 @@ export type SmsSuggestion = {
   parts?: SmsPart[]
   /** `history`: the payee's last split payment; `ai`: Split with AI. */
   partsFrom?: 'history' | 'ai'
+  /** One-tap alternatives: past purposes of a many-purpose payee, else likely categories. */
+  picks?: SmsPick[]
+  picksKind?: PicksKind | null
 }
 
 export type IngestResult = {
@@ -37,14 +55,8 @@ export type IngestResult = {
   status: 'pending' | 'auto' | 'duplicate' | 'unparsed' | 'exists' | 'ignored'
   id?: string
   transaction?: string
-  /** For new pending and auto items: enough for the phone to show a notification. */
-  summary?: {
-    amount: string
-    type: ParsedSms['type']
-    title: string
-    /** Pending only: the suggestion has everything a transaction needs, so one tap can add it. */
-    complete?: boolean
-  }
+  /** For new pending and auto items: everything the phone needs to draw the notification card. */
+  summary?: SmsSummary
 }
 
 const idOf = (v: unknown): string | null =>
@@ -99,7 +111,7 @@ const AGGREGATORS: [RegExp, string][] = [
   [/FLIPKART/i, 'Flipkart'],
   [/IRCTC/i, 'Train ticket - IRCTC'],
 ]
-const aggregatorTitle = (merchant: string | null) =>
+export const aggregatorTitle = (merchant: string | null) =>
   merchant ? AGGREGATORS.find(([re]) => re.test(merchant))?.[1] ?? null : null
 
 function defaultTitle(p: ParsedSms): string {
@@ -239,6 +251,11 @@ const fromTx = (t: TxLike, from: SmsSuggestion['from']): SmsSuggestion => ({
  *  2. else the latest transaction whose note mentions the merchant (covers entries
  *     added by hand or imported before SMS capture existed)
  *  3. else just a category, from the MiniLM k-NN over past titles
+ *  4. else (SMS only) the AI's guess for a merchant never paid before
+ *
+ * For SMS, a person or a payee paid for many different things gets a neutral title and
+ * their past purposes as picks instead (their last title was usually wrong); everyone
+ * else gets likely categories as picks.
  */
 export async function suggest(
   payload: Payload,
@@ -247,12 +264,72 @@ export async function suggest(
   people: PersonRow[] = [],
   titleHint?: string | null,
   at?: Date,
+  /** Epoch ms until which a new merchant may be asked about with the cloud AI. */
+  aiDeadline?: number,
 ): Promise<SmsSuggestion> {
-  const s = await suggestSingle(payload, userId, p, people, titleHint, at)
-  // Only for SMS (a real time): a payee last paid as a split is suggested split again.
-  if (!at) return s
-  const parts = await historySplit(payload, userId, p, merchantKey(p.merchant), at).catch(() => null)
+  // Bank statements (no time of day) keep the plain history suggestion.
+  if (!at) return suggestSingle(payload, userId, p, people, titleHint)
+  const key = merchantKey(p.merchant)
+  const payee = matchPerson(people, p.merchant)
+  const history = await loadPayeeHistory(payload, userId, { merchantKey: key, personId: payee?.id ?? null, type: p.type }).catch(
+    () => [] as PastUse[],
+  )
+  const s =
+    p.merchant && !aggregatorTitle(p.merchant) && isMultiPurpose(history, !!payee)
+      ? await purposeSuggestion(payload, userId, p, payee, history, at)
+      : await withCategoryPicks(payload, userId, await suggestSingle(payload, userId, p, people, titleHint, at, aiDeadline), history)
+  // A payee last paid as a split is suggested split again.
+  const parts = await historySplit(payload, userId, p, key, at).catch(() => null)
   return parts ? { ...s, parts, partsFrom: 'history' } : s
+}
+
+/**
+ * A person or many-purpose payee: "Payment - Rony" in their usual category, with the
+ * purposes they were paid for most often as picks. Never complete on its own.
+ */
+async function purposeSuggestion(
+  payload: Payload,
+  userId: string,
+  p: ParsedSms,
+  payee: PersonRow | null,
+  history: PastUse[],
+  at: Date,
+): Promise<SmsSuggestion> {
+  const name = payee?.name ?? titleCase(p.merchant ?? '')
+  const tz = await userTimeZone(payload, userId)
+  const picks = purposePicks(history).map((pk) =>
+    pk.title ? { ...pk, title: refreshTitleMonth(fixMealWord(pk.title, at, tz), at, tz) } : pk,
+  )
+  return {
+    title: p.type === 'income' ? `From ${name}` : `Payment - ${name}`,
+    type: p.type,
+    category: mostFrequentCategory(history),
+    tags: [],
+    // A payee not saved on anyone but usually paid for one person keeps that person.
+    person: payee?.id ?? usualPerson(history),
+    toAccount: null,
+    from: history.length ? 'sms' : 'default',
+    picks,
+    // Kept without picks too: it still must not be one-tap added or auto-confirmed.
+    picksKind: 'purpose',
+  }
+}
+
+/** Up to three likely categories, the suggested one first, as picks. */
+async function withCategoryPicks(payload: Payload, userId: string, s: SmsSuggestion, history: PastUse[]): Promise<SmsSuggestion> {
+  const neighbours = s.title.trim() ? ((await nearestHistory(payload, userId, s.title).catch(() => null)) ?? []) : []
+  const ids = [...new Set([s.category, ...history.map((h) => h.category), ...neighbours.map((n) => n.categoryId)].filter((x): x is string => !!x))]
+  if (!ids.length) return { ...s, picks: [], picksKind: null }
+  const cats = await payload.find({
+    collection: 'categories',
+    where: { id: { in: ids } },
+    limit: ids.length,
+    depth: 0,
+    select: { type: true, parent: true, isActive: true },
+  })
+  const usable = new Set(cats.docs.filter((c) => c.type === s.type && c.parent && c.isActive !== false).map((c) => String(c.id)))
+  const picks = categoryPicks(s.category, history, neighbours, (id) => usable.has(id))
+  return { ...s, picks, picksKind: picks.length ? 'category' : null }
 }
 
 async function suggestSingle(
@@ -264,6 +341,7 @@ async function suggestSingle(
   titleHint?: string | null,
   /** When the payment happened; a reused title's meal word is matched to it. */
   at?: Date,
+  aiDeadline?: number,
 ): Promise<SmsSuggestion> {
   const key = merchantKey(p.merchant)
   // A payee saved on a person fills in the person, whichever way the rest is suggested.
@@ -329,8 +407,23 @@ async function suggestSingle(
   } catch {
     // The embedding model may be unavailable; the user picks a category on confirm.
   }
+  if (!category && at && !payee) {
+    // Nothing learned about this payee: ask the AI, else MiniLM over category names.
+    tz ??= await userTimeZone(payload, userId)
+    const guess = await guessNewMerchant(payload, userId, p, {
+      at,
+      timeZone: tz,
+      title,
+      keepTitle: !!titleHint || !!aggregatorTitle(p.merchant),
+      aiMs: aiDeadline ? aiDeadline - Date.now() : 0,
+    })
+    return { title: guess.title, type: p.type, category: guess.category, tags, person, toAccount: null, from: guess.from }
+  }
   return { title, type: p.type, category, tags, person, toAccount: null, from: category ? 'model' : 'default' }
 }
+
+/** Cloud AI time for one ingest call, shared by all its new merchants (the phone waits ~35s). */
+export const INGEST_AI_BUDGET_MS = 20_000
 
 /** Stores new SMS as pending items (or duplicates / unparsed). Re-sending the same SMS is a no-op. */
 export async function ingestSms(payload: Payload, userId: string, messages: IncomingSms[]): Promise<IngestResult[]> {
@@ -338,6 +431,9 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
   let people: PersonRow[] | null = null
   let auto: AutoConfirmSettings | null = null
   const results: IngestResult[] = []
+  // Pending / auto results still waiting for their card summary, filled in one batch.
+  const drafts: { result: IngestResult; draft: SummaryDraft }[] = []
+  const aiDeadline = Date.now() + INGEST_AI_BUDGET_MS
 
   for (const msg of messages) {
     const base = { sender: msg.sender, receivedAt: msg.receivedAt }
@@ -345,7 +441,9 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
       results.push({ ...base, status: 'ignored' })
       continue
     }
-    const hash = smsHash(userId, msg.body)
+    // A UPI app notification has no ref or time in it ("Rony paid you ₹5,000" every
+    // month), so its post time (stable across re-posts and retries) makes it unique.
+    const hash = smsHash(userId, isUpiAppSender(msg.sender) ? `${msg.body}\n@${msg.receivedAt}` : msg.body)
     const existing = await payload.find({ collection: 'captured-sms', where: { hash: { equals: hash } }, limit: 1, depth: 0 })
     if (existing.docs[0]) {
       results.push({ ...base, status: 'exists', id: String(existing.docs[0].id) })
@@ -353,7 +451,15 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
     }
 
     const parsed = parseSms(msg.sender, msg.body)
-    if (!parsed && !looksFinancial(msg.body)) {
+    // A mandate set up (no money moves) or charged means a recurring payment: keep a
+    // reminder for it. Never fails the ingest.
+    const mandate = parsed?.kind === 'mandate' ? parsed : parsed ? null : parseMandateSetup(msg.sender, msg.body)
+    if (mandate) {
+      await reminderFromMandate(payload, userId, mandate, undefined, msg.receivedAt).catch((e) =>
+        payload.logger.warn(`Mandate reminder failed: ${(e as Error).message}`),
+      )
+    }
+    if (!parsed && (isUpiAppSender(msg.sender) || !looksFinancial(msg.body))) {
       results.push({ ...base, status: 'ignored' })
       continue
     }
@@ -367,7 +473,13 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
       duplicateOf = await findDuplicate(payload, userId, parsed, account, msg.receivedAt)
       if (!duplicateOf) {
         people ??= await loadPeople(payload, userId)
-        suggestion = await suggest(payload, userId, parsed, people, null, new Date(parsed.occurredAt ?? msg.receivedAt))
+        suggestion = await suggest(payload, userId, parsed, people, null, new Date(parsed.occurredAt ?? msg.receivedAt), aiDeadline)
+        suggestion = await refineUpiCredit(payload, userId, parsed, suggestion)
+        // A category changed after picking (UPI app credits) still leads the picks.
+        const picked = suggestion.category
+        if (picked && suggestion.picksKind === 'category' && suggestion.picks?.[0]?.category !== picked) {
+          suggestion.picks = [{ category: picked }, ...(suggestion.picks ?? []).filter((x) => x.category !== picked)].slice(0, 3)
+        }
         const [dup] = await findPossibleDuplicates(payload, userId, {
           type: parsed.type,
           amount: parsed.amount,
@@ -396,22 +508,24 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
         transaction: duplicateOf,
       },
     })
-    const summary =
+    const draft: SummaryDraft | null =
       parsed && suggestion
         ? {
-            amount: parsed.amount,
-            type: suggestion.type,
-            title: suggestion.title,
-            // A possible duplicate needs a look, not a one-tap Add.
+            parsed,
+            suggestion,
+            account,
+            receivedAt: msg.receivedAt,
+            // A possible duplicate needs a look, not a one-tap Add; so does a many-purpose payee.
             complete:
               !!suggestion.category &&
               !!account &&
               (suggestion.type !== 'transfer' || !!suggestion.toAccount) &&
-              !suggestion.possibleDuplicate,
+              !suggestion.possibleDuplicate &&
+              suggestion.picksKind !== 'purpose',
           }
         : null
 
-    if (status === 'pending' && parsed && suggestion && !suggestion.possibleDuplicate) {
+    if (status === 'pending' && parsed && suggestion && !suggestion.possibleDuplicate && suggestion.picksKind !== 'purpose') {
       auto ??= await loadAutoConfirmSettings(payload, userId)
       const key = merchantKey(parsed.merchant)
       if (key && eligible(auto, parsed, suggestion, account) && (await isTrusted(payload, userId, key, suggestion))) {
@@ -419,7 +533,9 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
           const user = (await payload.findByID({ collection: 'users', id: userId, depth: 0 })) as User
           const { transaction } = await confirmCapturedSms(payload, user, String(doc.id))
           await payload.update({ collection: 'captured-sms', id: doc.id, data: { autoConfirmed: true } })
-          results.push({ ...base, status: 'auto', id: String(doc.id), transaction, summary: summary! })
+          const result: IngestResult = { ...base, status: 'auto', id: String(doc.id), transaction }
+          results.push(result)
+          drafts.push({ result, draft: draft! })
           continue
         } catch (e) {
           // Leave it pending for review; the user sees it as usual.
@@ -428,12 +544,18 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
       }
     }
 
-    results.push({
-      ...base,
-      status,
-      id: String(doc.id),
-      ...(status === 'pending' && summary ? { summary } : {}),
+    const result: IngestResult = { ...base, status, id: String(doc.id) }
+    results.push(result)
+    if (status === 'pending' && draft) drafts.push({ result, draft })
+  }
+
+  if (drafts.length) {
+    // The items are saved already; a failed lookup must not lose the response.
+    const summaries = await buildSummaries(payload, userId, drafts.map((d) => d.draft)).catch((e) => {
+      payload.logger.warn(`SMS summary lookup failed: ${(e as Error).message}`)
+      return drafts.map(({ draft }) => plainSummary(draft))
     })
+    drafts.forEach((d, i) => (d.result.summary = summaries[i]))
   }
   return results
 }

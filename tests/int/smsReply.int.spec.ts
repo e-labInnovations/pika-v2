@@ -54,6 +54,8 @@ describe('replying to an SMS notification', () => {
       shares: [{ person: { id: friend }, amount: '150.00' }] }
     const res = await replyToSms(payload, user, r.id!, 'lunch with @Rony split')
     expect(res).toMatchObject({ status: 'added', summary: { title: 'Lunch with Rony', amount: '300.00', category: cat.name } })
+    // The phone redraws the whole card from this, split included.
+    expect(res.card).toMatchObject({ title: 'Lunch with Rony', amount: '300.00', split: { parts: 2 }, category: { id: cat.id, name: cat.name } })
     const tx = await payload.findByID({ collection: 'transactions', id: res.transaction!, depth: 0 })
     expect(parseFloat(tx.amount as string)).toBe(300)
     expect((tx.shares as any[]).map((s) => [s.person, s.amount])).toEqual([[friend, '150.00']])
@@ -67,6 +69,7 @@ describe('replying to an SMS notification', () => {
     aiResult.current = { title: 'Snacks', type: 'expense', category: { id: cat.id }, tags: [] }
     const res = await replyToSms(payload, user, r.id!, 'snacks')
     expect(res).toMatchObject({ status: 'updated', complete: true, summary: { title: 'Snacks' } })
+    expect(res.card).toMatchObject({ title: 'Snacks', complete: true, person: null, split: null, category: { id: cat.id } })
     const sms = await payload.findByID({ collection: 'captured-sms', id: r.id!, depth: 0 })
     expect(sms.status).toBe('pending')
     expect(sms.suggestion).toMatchObject({ title: 'Snacks', category: cat.id, from: 'reply' })
