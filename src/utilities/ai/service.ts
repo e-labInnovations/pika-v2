@@ -7,6 +7,7 @@ import {
   callGeminiImage,
   CATEGORY_SUGGESTION_RESPONSE_SCHEMA,
   SPLIT_RESPONSE_SCHEMA,
+  classifyAIError,
   type GeminiUsage,
 } from './gemini'
 import { callHFText, callHFImage, type HFUsage } from './huggingface'
@@ -26,11 +27,28 @@ import {
   resolveUserCategoryMethod,
   SCORE_THRESHOLD,
 } from './minilm'
-import { type AIProvider } from './models'
+import { MAX_FALLBACK_MODELS, rankFallbackModels, type AIProvider } from './models'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export type AIKeyType = 'user' | 'app' | 'user-hf' | 'app-hf' | 'local'
+
+/** One model with the key to call it. */
+export type AITarget = {
+  provider: AIProvider
+  apiKey: string
+  apiKeyType: AIKeyType
+  model: string
+}
+
+export type AICallOptions = {
+  /**
+   * Total wall time in ms for the whole call: every attempt, retry, backoff and fallback.
+   * When it runs out the request is aborted and an APIError 504 (`ai_timeout`) is thrown.
+   * Omit for no limit beyond the provider's own.
+   */
+  timeoutMs?: number
+}
 
 export type AIConfig = {
   enabled: boolean
@@ -40,6 +58,8 @@ export type AIConfig = {
   model: string
   perUserDailyTokenLimit: number
   perUserMonthlyTokenLimit: number
+  /** Other models to try when this one is overloaded or out of quota (user's allowFallback). */
+  fallbacks?: AITarget[]
 }
 
 // Shared usage shape — both Gemini and HF return token counts
@@ -117,6 +137,17 @@ export async function resolveAIConfig(payload: Payload, userId: string): Promise
   // Resolve API key for the effective provider
   const resolved = resolveKeyForProvider(provider, keyOpts)
 
+  const fallbacksFor = (primary: string): AITarget[] => {
+    if (!allowFallback) return []
+    const out: AITarget[] = []
+    for (const m of rankFallbackModels(dbModels, primary)) {
+      const key = resolveKeyForProvider(m.provider, keyOpts)
+      if (key) out.push({ provider: m.provider, model: m.id, ...key })
+      if (out.length >= MAX_FALLBACK_MODELS) break
+    }
+    return out
+  }
+
   // If no key for the effective provider and fallback is allowed, try the app default model.
   // This covers two cases: (a) user has a preferredModel but no key for it, and
   // (b) app default model's provider has no key but the other provider does.
@@ -133,6 +164,7 @@ export async function resolveAIConfig(payload: Payload, userId: string): Promise
         model: appDefaultModel,
         perUserDailyTokenLimit: appAI.perUserDailyTokenLimit ?? 100000,
         perUserMonthlyTokenLimit: appAI.perUserMonthlyTokenLimit ?? 1000000,
+        fallbacks: fallbacksFor(appDefaultModel),
       }
     }
   }
@@ -146,6 +178,7 @@ export async function resolveAIConfig(payload: Payload, userId: string): Promise
     model: effectiveModel,
     perUserDailyTokenLimit: appAI.perUserDailyTokenLimit ?? 20,
     perUserMonthlyTokenLimit: appAI.perUserMonthlyTokenLimit ?? 200,
+    fallbacks: resolved ? fallbacksFor(effectiveModel) : [],
   }
 }
 
@@ -599,14 +632,20 @@ async function resolveAITransactionData(
 
 // ─── Provider-aware call helpers ──────────────────────────────────────────────
 
-async function callTextProvider(
-  config: AIConfig,
-  params: { systemPrompt: string; userPrompt: string; useCategorySchema?: boolean; useSplitSchema?: boolean },
-) {
-  if (config.provider === 'huggingface') {
+type TextCallParams = {
+  systemPrompt: string
+  userPrompt: string
+  useCategorySchema?: boolean
+  useSplitSchema?: boolean
+  /** Gemini-format schema; such calls only go to Gemini models (the HF path has fixed schemas). */
+  responseSchema?: unknown
+}
+
+async function callTextProvider(target: AITarget, params: TextCallParams, abortSignal?: AbortSignal) {
+  if (target.provider === 'huggingface') {
     return callHFText({
-      apiKey: config.apiKey,
-      model: config.model,
+      apiKey: target.apiKey,
+      model: target.model,
       systemPrompt: params.systemPrompt,
       userPrompt: params.userPrompt,
       useCategorySchema: params.useCategorySchema,
@@ -614,26 +653,29 @@ async function callTextProvider(
     })
   }
   return callGeminiText({
-    apiKey: config.apiKey,
-    model: config.model,
+    apiKey: target.apiKey,
+    model: target.model,
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
-    responseSchema: params.useSplitSchema
-      ? SPLIT_RESPONSE_SCHEMA
-      : params.useCategorySchema
-        ? CATEGORY_SUGGESTION_RESPONSE_SCHEMA
-        : undefined,
+    responseSchema: params.responseSchema
+      ?? (params.useSplitSchema
+        ? SPLIT_RESPONSE_SCHEMA
+        : params.useCategorySchema
+          ? CATEGORY_SUGGESTION_RESPONSE_SCHEMA
+          : undefined),
+    abortSignal,
   })
 }
 
 async function callImageProvider(
-  config: AIConfig,
+  target: AITarget,
   params: { systemPrompt: string; userPrompt: string; imageBase64: string; mimeType: string },
+  abortSignal?: AbortSignal,
 ) {
-  if (config.provider === 'huggingface') {
+  if (target.provider === 'huggingface') {
     return callHFImage({
-      apiKey: config.apiKey,
-      model: config.model,
+      apiKey: target.apiKey,
+      model: target.model,
       systemPrompt: params.systemPrompt,
       userPrompt: params.userPrompt,
       imageBase64: params.imageBase64,
@@ -641,18 +683,173 @@ async function callImageProvider(
     })
   }
   return callGeminiImage({
-    apiKey: config.apiKey,
-    model: config.model,
+    apiKey: target.apiKey,
+    model: target.model,
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
     imageBase64: params.imageBase64,
     mimeType: params.mimeType,
+    abortSignal,
   })
 }
 
-function translateProviderError(config: AIConfig, err: unknown): APIError | null {
-  if (config.provider === 'huggingface') return translateHFError(err)
+function translateProviderError(provider: AIProvider, err: unknown): APIError | null {
+  if (err instanceof APIError) return err
+  if (provider === 'huggingface') return translateHFError(err)
   return translateGeminiError(err)
+}
+
+// ─── Retry + model fallback ───────────────────────────────────────────────────
+
+/** Wait before retrying an overloaded (503/500) model. */
+export const TRANSIENT_BACKOFF_MS = 800
+/** Don't start an attempt with less time than this left; it would only be aborted. */
+export const MIN_ATTEMPT_MS = 1000
+
+type UsagePromptType = 'text' | 'image' | 'category-suggestion' | 'category-prediction'
+
+function aiTimeoutError(): APIError {
+  return new APIError('The AI service took too long. Please try again.', 504, { code: 'ai_timeout' }, true)
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Runs `call` against the config's model, then its fallbacks. Overload (503/500) and
+ * short per-minute 429s get one retry on the same model; a daily-quota 429 moves straight
+ * to the next model. Every attempt is logged in ai-usages. `timeoutMs` bounds the total
+ * wall time: the running request is aborted and no new attempt starts past it.
+ * Throws the last provider error, translated to an APIError.
+ */
+async function callWithResilience<R extends { usage: AIUsage; latencyMs: number }>(
+  payload: Payload,
+  userId: string,
+  config: AIConfig,
+  promptType: UsagePromptType,
+  call: (target: AITarget, signal: AbortSignal) => Promise<R>,
+  opts: AICallOptions & { geminiOnly?: boolean } = {},
+): Promise<{ result: R; target: AITarget }> {
+  const deadline = opts.timeoutMs && opts.timeoutMs > 0 ? Date.now() + opts.timeoutMs : Infinity
+  const primary: AITarget = { provider: config.provider, apiKey: config.apiKey, apiKeyType: config.apiKeyType, model: config.model }
+  const targets = [primary, ...(config.fallbacks ?? [])].filter((t) => !opts.geminiOnly || t.provider === 'gemini')
+  if (targets.length === 0) throw new APIError('No Gemini model configured for this AI feature', 400, null, true)
+
+  let lastError: unknown = null
+  let lastProvider: AIProvider = targets[0].provider
+  const quotaChecked = new Set<AIKeyType>()
+  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') quotaChecked.add(config.apiKeyType)
+
+  for (const [index, target] of targets.entries()) {
+    if (index > 0 && (target.apiKeyType === 'app' || target.apiKeyType === 'app-hf') && !quotaChecked.has(target.apiKeyType)) {
+      quotaChecked.add(target.apiKeyType)
+      try {
+        await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
+      } catch {
+        break
+      }
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const remaining = deadline - Date.now()
+      if (remaining < MIN_ATTEMPT_MS) {
+        if (lastError) break
+        throw aiTimeoutError()
+      }
+
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timedOut = Number.isFinite(remaining)
+        ? new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort()
+              reject(aiTimeoutError())
+            }, remaining)
+          })
+        : null
+      const started = Date.now()
+      try {
+        // The race also bounds providers that ignore the abort signal (HuggingFace fetch)
+        const result = await (timedOut ? Promise.race([call(target, controller.signal), timedOut]) : call(target, controller.signal))
+        await logUsage(payload, userId, {
+          promptType,
+          model: target.model,
+          apiKeyType: target.apiKeyType,
+          status: 'success',
+          usage: result.usage,
+          latencyMs: result.latencyMs,
+        })
+        return { result, target }
+      } catch (e: any) {
+        const aborted = controller.signal.aborted
+        await logUsage(payload, userId, {
+          promptType,
+          model: target.model,
+          apiKeyType: target.apiKeyType,
+          status: 'error',
+          latencyMs: Date.now() - started,
+          error: aborted ? `Timed out after ${Date.now() - started}ms (call budget ${opts.timeoutMs}ms)` : e?.message,
+        })
+        if (aborted) throw aiTimeoutError()
+        lastError = e
+        lastProvider = target.provider
+
+        const cls = classifyAIError(e)
+        if (cls.kind === 'fatal') throw translateProviderError(target.provider, e) ?? e
+        if (cls.kind === 'quota' || attempt === 1) break
+        const wait = cls.kind === 'rate-short' ? (cls.retryAfterMs ?? TRANSIENT_BACKOFF_MS) : TRANSIENT_BACKOFF_MS
+        // No point waiting if the retry couldn't start in time; try the next model now
+        if (Date.now() + wait + MIN_ATTEMPT_MS > deadline) break
+        await sleep(wait)
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+  }
+
+  if (!lastError) throw aiTimeoutError()
+  throw translateProviderError(lastProvider, lastError) ?? lastError
+}
+
+/** Shared gate for cloud calls: AI on, a key, and the per-user quota for app keys. */
+async function readyCloudConfig(payload: Payload, userId: string): Promise<AIConfig> {
+  const config = await resolveAIConfig(payload, userId)
+  if (!config.enabled) throw new APIError('AI features are disabled', 403, null, true)
+  if (!config.apiKey) throw new APIError('No API key configured for the selected AI provider', 400, null, true)
+  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') {
+    await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
+  }
+  return config
+}
+
+/**
+ * One structured-JSON text call with retry, model fallback, rate limits and usage logging.
+ * For features with their own prompt and schema (e.g. SMS new-merchant suggestions).
+ * `responseSchema` is in Gemini format (`Type` from @google/genai), so only Gemini models
+ * are tried. Pass `timeoutMs` to cap the total time. Throws APIError on any failure
+ * (403 disabled, 400 no key/model, 429 quota, 503 unavailable, 504 `ai_timeout`).
+ */
+export async function processStructuredText(
+  payload: Payload,
+  userId: string,
+  params: {
+    systemPrompt: string
+    userPrompt: string
+    responseSchema: unknown
+    promptType?: UsagePromptType
+  },
+  opts: AICallOptions = {},
+): Promise<{ data: Record<string, unknown>; model: string; usage: AIUsage; latencyMs: number }> {
+  const config = await readyCloudConfig(payload, userId)
+  const { result, target } = await callWithResilience(
+    payload,
+    userId,
+    config,
+    params.promptType ?? 'text',
+    (t, signal) =>
+      callTextProvider(t, { systemPrompt: params.systemPrompt, userPrompt: params.userPrompt, responseSchema: params.responseSchema }, signal),
+    { ...opts, geminiOnly: true },
+  )
+  return { data: result.data, model: target.model, usage: result.usage, latencyMs: result.latencyMs }
 }
 
 // ─── Core processors ──────────────────────────────────────────────────────────
@@ -662,19 +859,11 @@ export async function processTextToTransaction(
   userId: string,
   text: string,
   _requestedModel?: string | null,
+  opts: AICallOptions = {},
 ): Promise<AITransactionResult> {
-  const config = await resolveAIConfig(payload, userId)
-
-  if (!config.enabled) throw new APIError('AI features are disabled', 403, null, true)
-  if (!config.apiKey) throw new APIError('No API key configured for the selected AI provider', 400, null, true)
-
   // requestedModel is deprecated — model comes from user/app settings now.
   // Keep the parameter for backward-compat with existing API callers.
-  const model = config.model
-
-  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') {
-    await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
-  }
+  const config = await readyCloudConfig(payload, userId)
 
   const entities = await verifyTaggedEntities(payload, userId, parseTaggedEntities(text))
   const [timezone, context] = await Promise.all([
@@ -684,15 +873,12 @@ export async function processTextToTransaction(
 
   const userPrompt = buildTextToTransactionPrompt({ text, entities, ...context, timezone, currentDatetime: getLocalDatetime(timezone) })
 
-  let result
-  try {
-    result = await callTextProvider(config, { systemPrompt: TEXT_TO_TRANSACTION_SYSTEM, userPrompt })
-  } catch (e: any) {
-    await logUsage(payload, userId, { promptType: 'text', model, apiKeyType: config.apiKeyType, status: 'error', error: e.message })
-    throw translateProviderError(config, e) ?? e
-  }
-
-  await logUsage(payload, userId, { promptType: 'text', model, apiKeyType: config.apiKeyType, status: 'success', usage: result.usage, latencyMs: result.latencyMs })
+  const { result, target } = await callWithResilience(
+    payload, userId, config, 'text',
+    (t, signal) => callTextProvider(t, { systemPrompt: TEXT_TO_TRANSACTION_SYSTEM, userPrompt }, signal),
+    opts,
+  )
+  const model = target.model
 
   const resolved = await resolveAITransactionData(payload, applyTaggedEntities(result.data, entities), userId)
   return { data: resolved, model, usage: result.usage, latencyMs: result.latencyMs, systemPrompt: TEXT_TO_TRANSACTION_SYSTEM, userPrompt }
@@ -716,13 +902,9 @@ export async function processTextToSplit(
   userId: string,
   text: string,
   total: string,
+  opts: AICallOptions = {},
 ): Promise<{ data: { parts?: unknown }; model: string; usage?: unknown; latencyMs?: number }> {
-  const config = await resolveAIConfig(payload, userId)
-  if (!config.enabled) throw new APIError('AI features are disabled', 403, null, true)
-  if (!config.apiKey) throw new APIError('No API key configured for the selected AI provider', 400, null, true)
-  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') {
-    await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
-  }
+  const config = await readyCloudConfig(payload, userId)
 
   const entities = await verifyTaggedEntities(payload, userId, parseTaggedEntities(text))
   const context = await buildUserContext(payload, userId, { text: stripTags(text), taggedIds: entities.map((e) => e.id) })
@@ -740,15 +922,12 @@ ${context.categories}
 AVAILABLE TAGS (use ID only):
 ${context.tags}`
 
-  let result
-  try {
-    result = await callTextProvider(config, { systemPrompt: SPLIT_SYSTEM, userPrompt, useSplitSchema: true })
-  } catch (e: any) {
-    await logUsage(payload, userId, { promptType: 'text', model: config.model, apiKeyType: config.apiKeyType, status: 'error', error: e.message })
-    throw translateProviderError(config, e) ?? e
-  }
-  await logUsage(payload, userId, { promptType: 'text', model: config.model, apiKeyType: config.apiKeyType, status: 'success', usage: result.usage, latencyMs: result.latencyMs })
-  return { data: result.data as { parts?: unknown }, model: config.model, usage: result.usage, latencyMs: result.latencyMs }
+  const { result, target } = await callWithResilience(
+    payload, userId, config, 'text',
+    (t, signal) => callTextProvider(t, { systemPrompt: SPLIT_SYSTEM, userPrompt, useSplitSchema: true }, signal),
+    opts,
+  )
+  return { data: result.data as { parts?: unknown }, model: target.model, usage: result.usage, latencyMs: result.latencyMs }
 }
 
 export async function processImageToTransaction(
@@ -759,17 +938,9 @@ export async function processImageToTransaction(
   _requestedModel?: string | null,
   /** Optional note typed with the receipt, may contain tagged entities */
   text?: string | null,
+  opts: AICallOptions = {},
 ): Promise<AITransactionResult> {
-  const config = await resolveAIConfig(payload, userId)
-
-  if (!config.enabled) throw new APIError('AI features are disabled', 403, null, true)
-  if (!config.apiKey) throw new APIError('No API key configured for the selected AI provider', 400, null, true)
-
-  const model = config.model
-
-  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') {
-    await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
-  }
+  const config = await readyCloudConfig(payload, userId)
 
   const [timezone, context] = await Promise.all([
     getUserTimezone(payload, userId),
@@ -780,15 +951,12 @@ export async function processImageToTransaction(
   const entities = note ? await verifyTaggedEntities(payload, userId, parseTaggedEntities(note)) : []
   const userPrompt = buildImageToTransactionPrompt({ text: note, entities, ...context, timezone, currentDatetime: getLocalDatetime(timezone) })
 
-  let result
-  try {
-    result = await callImageProvider(config, { systemPrompt: IMAGE_TO_TRANSACTION_SYSTEM, userPrompt, imageBase64, mimeType })
-  } catch (e: any) {
-    await logUsage(payload, userId, { promptType: 'image', model, apiKeyType: config.apiKeyType, status: 'error', error: e.message })
-    throw translateProviderError(config, e) ?? e
-  }
-
-  await logUsage(payload, userId, { promptType: 'image', model, apiKeyType: config.apiKeyType, status: 'success', usage: result.usage, latencyMs: result.latencyMs })
+  const { result, target } = await callWithResilience(
+    payload, userId, config, 'image',
+    (t, signal) => callImageProvider(t, { systemPrompt: IMAGE_TO_TRANSACTION_SYSTEM, userPrompt, imageBase64, mimeType }, signal),
+    opts,
+  )
+  const model = target.model
 
   const resolved = await resolveAITransactionData(payload, applyTaggedEntities(result.data, entities), userId)
   return { data: resolved, model, usage: result.usage, latencyMs: result.latencyMs, systemPrompt: IMAGE_TO_TRANSACTION_SYSTEM, userPrompt }
@@ -907,6 +1075,7 @@ export async function processCategorySuggestion(
     forceMethod?: 'minilm' | 'cloud'
   },
   _requestedModel?: string | null,
+  opts: AICallOptions = {},
 ): Promise<AICategorySuggestionResult> {
   const method = args.forceMethod ?? (await resolveUserCategoryMethod(payload, userId))
   if (method === 'minilm') {
@@ -916,16 +1085,7 @@ export async function processCategorySuggestion(
     })
   }
 
-  const config = await resolveAIConfig(payload, userId)
-
-  if (!config.enabled) throw new APIError('AI features are disabled', 403, null, true)
-  if (!config.apiKey) throw new APIError('No API key configured for the selected AI provider', 400, null, true)
-
-  const model = config.model
-
-  if (config.apiKeyType === 'app' || config.apiKeyType === 'app-hf') {
-    await checkRateLimits(payload, userId, config.perUserDailyTokenLimit, config.perUserMonthlyTokenLimit)
-  }
+  const config = await readyCloudConfig(payload, userId)
 
   const [categoriesStr, personName] = await Promise.all([
     buildFilteredCategoriesForSuggestion(payload, userId, args.type),
@@ -942,32 +1102,12 @@ export async function processCategorySuggestion(
     categories: categoriesStr,
   })
 
-  let result
-  try {
-    result = await callTextProvider(config, {
-      systemPrompt: CATEGORY_SUGGESTION_SYSTEM,
-      userPrompt,
-      useCategorySchema: true,
-    })
-  } catch (e: any) {
-    await logUsage(payload, userId, {
-      promptType: 'category-suggestion',
-      model,
-      apiKeyType: config.apiKeyType,
-      status: 'error',
-      error: e.message,
-    })
-    throw translateProviderError(config, e) ?? e
-  }
-
-  await logUsage(payload, userId, {
-    promptType: 'category-suggestion',
-    model,
-    apiKeyType: config.apiKeyType,
-    status: 'success',
-    usage: result.usage,
-    latencyMs: result.latencyMs,
-  })
+  const { result, target } = await callWithResilience(
+    payload, userId, config, 'category-suggestion',
+    (t, signal) => callTextProvider(t, { systemPrompt: CATEGORY_SUGGESTION_SYSTEM, userPrompt, useCategorySchema: true }, signal),
+    opts,
+  )
+  const model = target.model
 
   const raw = result.data
   const categoryId = typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : ''

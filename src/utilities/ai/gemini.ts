@@ -79,6 +79,7 @@ export async function callGeminiText(params: {
   systemPrompt: string
   userPrompt: string
   responseSchema?: unknown
+  abortSignal?: AbortSignal
 }): Promise<GeminiResult> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey })
   const start = Date.now()
@@ -89,6 +90,7 @@ export async function callGeminiText(params: {
       systemInstruction: params.systemPrompt,
       responseMimeType: 'application/json',
       responseSchema: (params.responseSchema ?? TRANSACTION_RESPONSE_SCHEMA) as typeof TRANSACTION_RESPONSE_SCHEMA,
+      abortSignal: params.abortSignal,
     },
     contents: params.userPrompt,
   })
@@ -116,6 +118,7 @@ export async function callGeminiImage(params: {
   userPrompt: string
   imageBase64: string
   mimeType: string
+  abortSignal?: AbortSignal
 }): Promise<GeminiResult> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey })
   const start = Date.now()
@@ -126,6 +129,7 @@ export async function callGeminiImage(params: {
       systemInstruction: params.systemPrompt,
       responseMimeType: 'application/json',
       responseSchema: TRANSACTION_RESPONSE_SCHEMA,
+      abortSignal: params.abortSignal,
     },
     contents: [
       {
@@ -151,4 +155,69 @@ export async function callGeminiImage(params: {
   }
 
   return { data, usage, latencyMs }
+}
+
+// ─── Error classification (retry / fallback) ─────────────────────────────────
+
+/**
+ * - transient: overloaded or server error (503, 500, UNAVAILABLE); worth one retry
+ * - rate-short: per-minute 429 that clears within the retry delay; worth one retry
+ * - quota: daily quota or a long wait; skip straight to another model
+ * - fatal: bad request, auth, unknown; retrying or switching model won't help
+ */
+export type AIErrorKind = 'transient' | 'rate-short' | 'quota' | 'fatal'
+
+export type AIErrorClass = { kind: AIErrorKind; retryAfterMs?: number }
+
+/** Longest provider-suggested wait still worth a same-model retry. */
+export const SHORT_RETRY_MAX_MS = 10_000
+
+const TRANSIENT_CODES = new Set([500, 502, 503, 504])
+const TRANSIENT_STATUSES = new Set(['UNAVAILABLE', 'INTERNAL', 'DEADLINE_EXCEEDED'])
+
+function parseProviderBody(message: string): any {
+  const jsonStart = message.indexOf('{')
+  if (jsonStart === -1) return null
+  try {
+    return JSON.parse(message.slice(jsonStart))?.error ?? null
+  } catch {
+    return null
+  }
+}
+
+function delayMs(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const m = value.match(/^(\d+(?:\.\d+)?)s$/)
+  return m ? Math.ceil(parseFloat(m[1]) * 1000) : undefined
+}
+
+/**
+ * Classifies an error from Gemini (JSON body in the message, `status` on the SDK error)
+ * or HuggingFace (`status` on the error) for the retry/fallback loop.
+ */
+export function classifyAIError(err: unknown): AIErrorClass {
+  const message = typeof (err as any)?.message === 'string' ? ((err as any).message as string) : ''
+  const body = parseProviderBody(message)
+  const code: number =
+    typeof body?.code === 'number' ? body.code : typeof (err as any)?.status === 'number' ? (err as any).status : 0
+  const status: string = typeof body?.status === 'string' ? body.status : ''
+
+  if (code === 429 || status === 'RESOURCE_EXHAUSTED') {
+    const details: any[] = Array.isArray(body?.details) ? body.details : []
+    // Free-tier daily caps also carry a RetryInfo of a few seconds, but the quota stays empty until tomorrow
+    const daily = details.some(
+      (d) =>
+        Array.isArray(d?.violations) &&
+        d.violations.some((v: any) => typeof v?.quotaId === 'string' && /PerDay/i.test(v.quotaId)),
+    )
+    if (daily) return { kind: 'quota' }
+    const retryInfo = details.find((d) => d?.['@type'] === 'type.googleapis.com/google.rpc.RetryInfo')
+    const retryAfterMs = delayMs(retryInfo?.retryDelay)
+    if (retryAfterMs !== undefined && retryAfterMs <= SHORT_RETRY_MAX_MS) return { kind: 'rate-short', retryAfterMs }
+    return { kind: 'quota', retryAfterMs }
+  }
+  if (TRANSIENT_CODES.has(code) || TRANSIENT_STATUSES.has(status)) return { kind: 'transient' }
+  // Network failures before any HTTP status
+  if (!code && /fetch failed|ECONNRESET|ETIMEDOUT|socket hang up|network/i.test(message)) return { kind: 'transient' }
+  return { kind: 'fatal' }
 }
