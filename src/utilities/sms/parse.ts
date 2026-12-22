@@ -7,7 +7,7 @@
  * real Android SMS export (2022–2026); dates in the messages are IST.
  */
 
-export type SmsProvider = 'federal' | 'pluxee'
+export type SmsProvider = 'federal' | 'pluxee' | 'gpay' | 'phonepe'
 
 export type SmsKind =
   | 'upi_debit'
@@ -23,6 +23,8 @@ export type SmsKind =
   | 'reward_spend'
   | 'gift_card'
   | 'reversal'
+  /** Money received, from a Google Pay / PhonePe notification (incoming UPI has no bank SMS). */
+  | 'upi_credit'
 
 export type ParsedSms = {
   provider: SmsProvider
@@ -43,16 +45,35 @@ export type ParsedSms = {
   reversalOf?: string | null
 }
 
-/** Sender ID substrings the phone forwards, and the provider each maps to. */
-export const SMS_SENDERS: { pattern: string; provider: SmsProvider }[] = [
+/**
+ * Sender ID substrings the phone forwards, and the provider each maps to. `exact`:
+ * not an SMS sender but the name the phone gives a UPI app's notification, so an SMS
+ * from a sender that merely contains it ("VM-GPAYIN") is not read as one.
+ */
+export const SMS_SENDERS: { pattern: string; provider: SmsProvider; exact?: boolean }[] = [
   { pattern: 'FEDBNK', provider: 'federal' },
   { pattern: 'PLUXEE', provider: 'pluxee' },
+  { pattern: 'GPAY', provider: 'gpay', exact: true },
+  { pattern: 'PHONEPE', provider: 'phonepe', exact: true },
 ]
 
+/** Providers fed by app notifications rather than SMS. */
+export const UPI_APP_PROVIDERS: SmsProvider[] = ['gpay', 'phonepe']
+
 export function providerForSender(sender: string): SmsProvider | null {
-  const s = sender.toUpperCase()
-  return SMS_SENDERS.find((x) => s.includes(x.pattern))?.provider ?? null
+  const s = sender.toUpperCase().trim()
+  return SMS_SENDERS.find((x) => (x.exact ? s === x.pattern : s.includes(x.pattern)))?.provider ?? null
 }
+
+/** True for a Google Pay / PhonePe notification: anything it says that isn't money received is dropped, not kept as unparsed. */
+/**
+ * The sender substrings served to the phone (GET /api/sms/senders). The phone matches
+ * them as substrings, so exact app senders are left out: "GPAY" would also forward
+ * "VM-GPAYIN" promos. The phone allows its own GPAY / PHONEPE pseudo-senders itself.
+ */
+export const smsSenderPatterns = (): string[] => SMS_SENDERS.filter((s) => !s.exact).map((s) => s.pattern)
+
+export const isUpiAppSender = (sender: string) => UPI_APP_PROVIDERS.includes(providerForSender(sender) as SmsProvider)
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -260,12 +281,61 @@ const PLUXEE: Rule[] = [
   },
 ]
 
-const RULES: Record<SmsProvider, Rule[]> = { federal: FEDERAL, pluxee: PLUXEE }
+// ─── Google Pay / PhonePe notifications ──────────────────────────────────────
+//
+// The phone forwards these apps' notifications with sender GPAY / PHONEPE and body
+// "<title>\n<text>". Their wording isn't documented and changes, so the rules are
+// loose; only money received is read, everything else (payments sent, cashback,
+// requests, reminders) returns null and is dropped. The account is the one whose SMS
+// identifiers include "gpay" / "phonepe" (the bank the app pays into).
+
+const RUPEES = String.raw`(?:₹|Rs\.?|INR)\s?${AMT}`
+/** Where a payer's name ends: "from RONY K on Google Pay", "Rony K.", "from rony.k@okaxis". */
+const NAME_END = String.raw`(?=\s+(?:on|via|in|into|to|through|using|for)\b|\s*[!,|•·]|\.(?:\s|$)|\s+-\s|$)`
+/** "from Mr. Arun T." → "Arun T": a title before the name would end it at its dot. */
+const FROM = String.raw`from\s+(?:(?:mr|mrs|ms|dr)\.?\s+)?(.+?)${NAME_END}`
+const CREDIT_RULES: { re: RegExp; amount: number; name: number }[] = [
+  // ₹500 received from Rony · ₹1,250.00 credited from RONY K
+  { re: new RegExp(String.raw`${RUPEES}\s+(?:has been\s+|was\s+)?(?:received|credited)\s+${FROM}`, 'i'), amount: 1, name: 2 },
+  // Received ₹1,250.00 from RONY K · You have received ₹50 from x@okaxis
+  { re: new RegExp(String.raw`received\s+(?:a payment of\s+|money\s+)?${RUPEES}\s+${FROM}`, 'i'), amount: 1, name: 2 },
+  // Rony paid you ₹500 · RONY K sent you ₹500.00 — the name starts the line and is at
+  // most four plain words, so a chat line ("Hey, I paid you ₹500") is not a payment.
+  { re: new RegExp(String.raw`^([^\s,!?:;"'()]+(?:\s+[^\s,!?:;"'()]+){0,3}?)\s+(?:has\s+)?(?:paid|sent)\s+you\s+${RUPEES}`, 'i'), amount: 2, name: 1 },
+  // Money received / Payment received — ₹500 from Rony
+  { re: new RegExp(String.raw`(?:money|payment)\s+received\b.*?${RUPEES}\s+${FROM}`, 'i'), amount: 1, name: 2 },
+]
+/** Not a payment from someone: offers, cashback, requests, reminders, failures. */
+const NOT_A_CREDIT = /cashback|reward|scratch ?card|coupon|offer|\bwon\b|\bwin\b|request|remind|\bdue\b|\bbill\b|fail|declin|pending|expire|refund|\byou paid\b|\bpaid to\b|\bsent to\b|debited|\bmessages?\b/i
+
+export function parseUpiAppCredit(provider: 'gpay' | 'phonepe', body: string): ParsedSms | null {
+  const lines = body.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
+  const whole = lines.join(' ')
+  if (!whole || NOT_A_CREDIT.test(whole)) return null
+  // Each line alone first: a title like "Google Pay" must not become part of the payer's name.
+  for (const text of [...lines, whole]) {
+    for (const rule of CREDIT_RULES) {
+      const m = text.match(rule.re)
+      if (!m) continue
+      const merchant = cleanMerchant(m[rule.name])
+      const amount = parseFloat(m[rule.amount].replace(/,/g, ''))
+      if (!merchant || !(amount > 0) || /^(?:you|your|i|we|he|she|they)\b/i.test(merchant)) continue
+      return {
+        provider, kind: 'upi_credit', type: 'income', amount: money(m[rule.amount]),
+        occurredAt: null, merchant, ref: null, accountHints: [provider], balance: null,
+      }
+    }
+  }
+  return null
+}
+
+const RULES: Record<'federal' | 'pluxee', Rule[]> = { federal: FEDERAL, pluxee: PLUXEE }
 
 /** Parses one SMS. Returns null for messages that are not a transaction (OTP, promo, …). */
 export function parseSms(sender: string, body: string): ParsedSms | null {
   const provider = providerForSender(sender)
   if (!provider) return null
+  if (provider === 'gpay' || provider === 'phonepe') return parseUpiAppCredit(provider, body)
   const text = body.replace(/\s+/g, ' ').trim()
   for (const rule of RULES[provider]) {
     const m = text.match(rule.re)
@@ -277,6 +347,52 @@ export function parseSms(sender: string, body: string): ParsedSms | null {
     }
   }
   return null
+}
+
+/**
+ * A mandate (UPI AutoPay) being set up: no money moves yet, so parseSms ignores it, but
+ * it says a recurring payment is coming. See mandate.ts.
+ *   You have successfully created a mandate on LinkedIn for a maximum amount of Rs 1058.26 - Federal Bank
+ */
+export type MandateSetup = {
+  provider: SmsProvider
+  merchant: string
+  /** Two-decimal string: the most each debit may take. */
+  maxAmount: string
+  /** ISO; null when the message gives no start date (the caller uses when it arrived). */
+  startDate: string | null
+  frequency: 'daily' | 'weekly' | 'monthly' | 'yearly' | null
+}
+
+export function parseMandateSetup(sender: string, body: string): MandateSetup | null {
+  const provider = providerForSender(sender)
+  if (!provider) return null
+  const text = body.replace(/\s+/g, ' ').trim()
+  const m = text.match(
+    new RegExp(String.raw`created an? (?:UPI[- ]?)?(?:auto ?pay )?mandate (?:on|for|with|towards) (.+?) for (?:a )?max(?:imum)? (?:amount )?(?:of )?(?:Rs\.?|INR|₹) ?${AMT}`, 'i'),
+  )
+  if (!m) return null
+  const merchant = cleanMerchant(m[1])
+  if (!merchant) return null
+  const freq = text.match(/\b(daily|weekly|monthly|yearly|annually)\b/i)?.[1].toLowerCase()
+  const start =
+    text.match(/(?:start(?:ing|s)?|from|effective)(?: date)?(?: on| from)?:? (\d{2})-(\d{2})-(\d{4})/i) ??
+    text.match(/(?:start(?:ing|s)?|from|effective)(?: date)?(?: on| from)?:? (\d{1,2})([A-Za-z]{3})(\d{2,4})/i)
+  let startDate: string | null = null
+  if (start) {
+    try {
+      startDate = /^\d+$/.test(start[2]) ? ist(+start[3], +start[2], +start[1]) : ist(year(start[3]), month(start[2]), +start[1])
+    } catch {
+      startDate = null
+    }
+  }
+  return {
+    provider,
+    merchant,
+    maxAmount: money(m[2]),
+    startDate,
+    frequency: freq === 'annually' ? 'yearly' : ((freq as MandateSetup['frequency']) ?? null),
+  }
 }
 
 /** True for messages that mention money moving but matched no rule: worth keeping to add a rule later. */

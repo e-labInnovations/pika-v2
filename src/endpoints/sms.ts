@@ -1,6 +1,6 @@
 import type { PayloadHandler } from 'payload'
 import type { User } from '@/payload-types'
-import { SMS_SENDERS } from '../utilities/sms/parse'
+import { smsSenderPatterns } from '../utilities/sms/parse'
 import { ingestSms, type IncomingSms } from '../utilities/sms/ingest'
 import { confirmCapturedSms, dismissCapturedSms, undoAutoConfirmedSms, type ConfirmOverrides } from '../utilities/sms/confirm'
 import { replyToSms } from '../utilities/sms/reply'
@@ -18,11 +18,12 @@ function errorResponse(e: any): Response {
 /**
  * GET /api/sms/senders
  * Sender ID substrings the phone should forward. Served from here so new banks can be
- * added with a deploy instead of an app release.
+ * added with a deploy instead of an app release. Leaves out GPAY / PHONEPE: the phone
+ * matches substrings, and allows its notification pseudo-senders on its own.
  */
 export const smsSendersHandler: PayloadHandler = async (req) => {
   if (!req.user) return unauthorized()
-  return Response.json({ senders: SMS_SENDERS.map((s) => s.pattern) })
+  return Response.json({ senders: smsSenderPatterns() })
 }
 
 /**
