@@ -2,14 +2,13 @@ import type { Payload } from 'payload'
 import type { ParsedSms } from './parse'
 import type { SmsSuggestion } from './ingest'
 
-/** Confirms in a row, all the same way, before a merchant is trusted. */
+/** Confirms in a row, all into the same category, before a merchant is trusted. */
 export const TRUST_STREAK = 3
 
 export type AutoConfirmSettings = { enabled: boolean; maxAmount: number }
 
 const idOf = (v: unknown): string | null =>
   v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
-const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
 
 export async function loadAutoConfirmSettings(payload: Payload, userId: string): Promise<AutoConfirmSettings> {
   const res = await payload.find({
@@ -29,8 +28,9 @@ export function eligible(settings: AutoConfirmSettings, p: ParsedSms, s: SmsSugg
   return (
     settings.enabled &&
     s.from === 'sms' &&
-    // A split is always reviewed by hand.
+    // A split, or a payee paid for many different things, is always reviewed by hand.
     !s.parts?.length &&
+    s.picksKind !== 'purpose' &&
     !!s.category &&
     !!account &&
     p.type !== 'transfer' &&
@@ -41,11 +41,13 @@ export function eligible(settings: AutoConfirmSettings, p: ParsedSms, s: SmsSugg
 }
 
 /**
- * A merchant is trusted when its last TRUST_STREAK SMS were all confirmed into the same
- * title, category, tags and person this suggestion has. An undone auto-confirm among
- * them breaks the streak.
+ * A merchant is trusted when its last TRUST_STREAK SMS were all confirmed into the
+ * category this suggestion has, with no person and no split. Titles may differ (one
+ * hotel, many dishes): the auto-added transaction takes the suggested title, which the
+ * user can still edit. An undone auto-confirm among them breaks the streak.
  */
 export async function isTrusted(payload: Payload, userId: string, merchantKey: string, s: SmsSuggestion): Promise<boolean> {
+  if (!s.category || s.person || s.parts?.length || s.shares?.length) return false
   const recent = await payload.find({
     collection: 'captured-sms',
     where: {
@@ -63,13 +65,7 @@ export async function isTrusted(payload: Payload, userId: string, merchantKey: s
   return recent.docs.every((d) => {
     const tx = d.transaction as Record<string, unknown> | null
     if (d.autoUndone || d.status !== 'confirmed' || !tx || typeof tx !== 'object') return false
-    const tags = Array.isArray(tx.tags) ? (tx.tags as unknown[]).map(idOf).filter((x): x is string => !!x) : []
-    return (
-      tx.type === s.type &&
-      String(tx.title ?? '').trim() === s.title.trim() &&
-      idOf(tx.category) === s.category &&
-      idOf(tx.person) === s.person &&
-      sameSet(tags, s.tags)
-    )
+    const split = (Array.isArray(d.parts) && d.parts.length > 1) || (Array.isArray(tx.shares) && tx.shares.length > 0)
+    return tx.type === s.type && idOf(tx.category) === s.category && !idOf(tx.person) && !split
   })
 }
