@@ -86,15 +86,16 @@ export function compareCheckpoints(movements: Movement[], checkpoints: Checkpoin
 
 /**
  * Compares each account's latest bank-reported balance (from captured SMS) with Pika's
- * balance at that time. Accounts without any SMS balance are left out.
+ * balance at that time. Accounts without any SMS balance are left out. `accounts`
+ * limits the check to those accounts.
  */
-export async function checkBalances(payload: Payload, userId: string): Promise<BalanceCheck[]> {
+export async function checkBalances(payload: Payload, userId: string, accounts?: string[]): Promise<BalanceCheck[]> {
   const sms = await payload.find({
     collection: 'captured-sms',
     where: {
       and: [
         { user: { equals: userId } },
-        { account: { exists: true } },
+        accounts ? { account: { in: accounts } } : { account: { exists: true } },
         { status: { not_equals: 'unparsed' } },
       ],
     },

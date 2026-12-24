@@ -14,8 +14,10 @@ import { confirmCapturedSms } from './confirm'
 import {
   categoryPicks,
   isMultiPurpose,
+  loadNamedHistory,
   loadPayeeHistory,
   mostFrequentCategory,
+  withNamed,
   usualPerson,
   purposePicks,
   type PastUse,
@@ -297,8 +299,12 @@ async function purposeSuggestion(
   at: Date,
 ): Promise<SmsSuggestion> {
   const name = payee?.name ?? titleCase(p.merchant ?? '')
-  const tz = await userTimeZone(payload, userId)
-  const picks = purposePicks(history).map((pk) =>
+  const [tz, named] = await Promise.all([
+    userTimeZone(payload, userId),
+    // Purposes typed by hand ("Lent to Faisal") fill the chips the payee's own history leaves.
+    loadNamedHistory(payload, userId, { merchant: p.merchant, type: p.type }).catch(() => [] as PastUse[]),
+  ])
+  const picks = purposePicks(withNamed(history, named), at).map((pk) =>
     pk.title ? { ...pk, title: refreshTitleMonth(fixMealWord(pk.title, at, tz), at, tz) } : pk,
   )
   return {
@@ -426,8 +432,36 @@ async function suggestSingle(
 /** Cloud AI time for one ingest call, shared by all its new merchants (the phone waits ~35s). */
 export const INGEST_AI_BUDGET_MS = 20_000
 
+/**
+ * A suggestion one tap can add: it has a category and account (and a destination for a
+ * transfer). A possible duplicate needs a look, not a one-tap Add; so does a many-purpose payee.
+ */
+export function isCompleteSuggestion(s: Partial<SmsSuggestion> | null | undefined, account: string | null): boolean {
+  return (
+    !!s &&
+    !!s.category &&
+    !!account &&
+    (s.type !== 'transfer' || !!s.toAccount) &&
+    !s.possibleDuplicate &&
+    s.picksKind !== 'purpose'
+  )
+}
+
 /** Stores new SMS as pending items (or duplicates / unparsed). Re-sending the same SMS is a no-op. */
 export async function ingestSms(payload: Payload, userId: string, messages: IncomingSms[]): Promise<IngestResult[]> {
+  return (await ingestSmsBatch(payload, userId, messages)).results
+}
+
+/**
+ * `ingestSms`, plus the accounts whose balance this batch's new SMS reported (for the
+ * balance check after it).
+ */
+export async function ingestSmsBatch(
+  payload: Payload,
+  userId: string,
+  messages: IncomingSms[],
+): Promise<{ results: IngestResult[]; balanceAccounts: string[] }> {
+  const balanceAccounts = new Set<string>()
   let accounts: AccountRow[] | null = null
   let people: PersonRow[] | null = null
   let auto: AutoConfirmSettings | null = null
@@ -499,6 +533,7 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
       }
     }
 
+    if (parsed?.balance != null && account) balanceAccounts.add(account)
     const status: IngestResult['status'] = !parsed ? 'unparsed' : duplicateOf ? 'duplicate' : 'pending'
     const doc = await payload.create({
       collection: 'captured-sms',
@@ -518,19 +553,7 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
     })
     const draft: SummaryDraft | null =
       parsed && suggestion
-        ? {
-            parsed,
-            suggestion,
-            account,
-            receivedAt: msg.receivedAt,
-            // A possible duplicate needs a look, not a one-tap Add; so does a many-purpose payee.
-            complete:
-              !!suggestion.category &&
-              !!account &&
-              (suggestion.type !== 'transfer' || !!suggestion.toAccount) &&
-              !suggestion.possibleDuplicate &&
-              suggestion.picksKind !== 'purpose',
-          }
+        ? { id: String(doc.id), parsed, suggestion, account, receivedAt: msg.receivedAt, complete: isCompleteSuggestion(suggestion, account) }
         : null
 
     if (status === 'pending' && parsed && suggestion && !suggestion.possibleDuplicate && suggestion.picksKind !== 'purpose') {
@@ -565,5 +588,5 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
     })
     drafts.forEach((d, i) => (d.result.summary = summaries[i]))
   }
-  return results
+  return { results, balanceAccounts: [...balanceAccounts] }
 }

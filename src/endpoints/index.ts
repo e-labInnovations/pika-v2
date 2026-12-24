@@ -15,7 +15,7 @@ import { migrateConnectHandler, migrateFetchHandler, migrateRunHandler } from '.
 import { seedPagesHandler } from './seedPages'
 import { exportTransactionsHandler } from './export'
 import { iconPngHandler } from './icons'
-import { smsSendersHandler, smsIngestHandler, smsConfirmHandler, smsDismissHandler, smsUndoHandler, smsReplyHandler, smsRefineHandler } from './sms'
+import { smsSendersHandler, smsIngestHandler, smsConfirmHandler, smsDismissHandler, smsUndoHandler, smsReplyHandler, smsRefineHandler, smsDigestHandler, smsConfirmCompleteHandler } from './sms'
 
 export const endpoints = [
   {
@@ -136,6 +136,8 @@ export const endpoints = [
   { path: '/icons/:file', method: 'get' as const, handler: iconPngHandler },
   { path: '/sms/senders', method: 'get' as const, handler: smsSendersHandler },
   { path: '/sms/ingest', method: 'post' as const, handler: smsIngestHandler },
+  { path: '/sms/digest', method: 'get' as const, handler: smsDigestHandler },
+  { path: '/sms/confirm-complete', method: 'post' as const, handler: smsConfirmCompleteHandler },
   { path: '/sms/:id/confirm', method: 'post' as const, handler: smsConfirmHandler },
   { path: '/sms/:id/dismiss', method: 'post' as const, handler: smsDismissHandler },
   { path: '/sms/:id/undo', method: 'post' as const, handler: smsUndoHandler },

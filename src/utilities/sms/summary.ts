@@ -1,7 +1,8 @@
 import type { Payload } from 'payload'
 import type { ParsedSms } from './parse'
 import { MAX_PICKS, pickLabel, type PicksKind } from './picks'
-import type { SmsSuggestion } from './ingest'
+import { merchantKey, type SmsSuggestion } from './ingest'
+import { merchantAmounts, unusualAmount, type UnusualAlert } from './alerts'
 
 /**
  * What the phone needs to draw a pending / auto-added SMS as a transaction card in the
@@ -23,6 +24,8 @@ export type SmsSummary = {
   tags: { id: string; name: string; color: string | null; bgColor: string | null }[]
   split: { parts: number } | null
   possibleDuplicate: { title: string; amount: string; date: string } | null
+  /** An expense well above what this merchant is usually paid; `usual` is the median, whole rupees. */
+  alert: UnusualAlert | null
   source: 'sms' | 'gpay' | 'phonepe'
   picks: { label: string; category: SummaryCategory; title?: string }[]
   picksKind: PicksKind | null
@@ -31,6 +34,8 @@ export type SmsSummary = {
 type SummaryCategory = { id: string; name: string; icon: string; color: string | null; bgColor: string | null }
 
 export type SummaryDraft = {
+  /** The captured SMS; left out of its merchant's usual amount. */
+  id?: string
   parsed: ParsedSms
   suggestion: SmsSuggestion
   account: string | null
@@ -62,6 +67,7 @@ export function plainSummary({ parsed, suggestion: x, receivedAt, complete }: Su
     tags: [],
     split: null,
     possibleDuplicate: null,
+    alert: null,
     source: parsed.provider === 'gpay' || parsed.provider === 'phonepe' ? parsed.provider : 'sms',
     picks: [],
     picksKind: null,
@@ -77,8 +83,11 @@ export async function buildSummaries(payload: Payload, userId: string, drafts: S
   const personIds = uniq(s.map((x) => x.person))
   const tagIds = uniq(s.flatMap((x) => x.tags ?? []))
   const owned = { user: { equals: userId } }
+  // A merchant's usual amount: expenses only, the drafts' own SMS left out.
+  const keyOf = (d: SummaryDraft) => (d.suggestion.type === 'expense' && d.parsed.type === 'expense' ? merchantKey(d.parsed.merchant) : null)
+  const merchantKeys = uniq(drafts.map(keyOf))
 
-  const [cats, accounts, people, tags, settings] = await Promise.all([
+  const [cats, accounts, people, tags, settings, amounts] = await Promise.all([
     catIds.length
       ? payload.find({
           collection: 'categories',
@@ -98,6 +107,7 @@ export async function buildSummaries(payload: Payload, userId: string, drafts: S
       ? payload.find({ collection: 'tags', where: { and: [{ id: { in: tagIds } }, owned] }, limit: tagIds.length, depth: 0, select: { name: true, color: true, bgColor: true } })
       : null,
     payload.find({ collection: 'user-settings', where: owned, limit: 1, depth: 0, context: { internal: true }, select: { currency: true } }),
+    merchantAmounts(payload, userId, merchantKeys, uniq(drafts.map((d) => d.id))),
   ])
 
   const avatarIds = uniq((people?.docs ?? []).map((p) => (p.avatar == null ? null : String(typeof p.avatar === 'object' ? p.avatar.id : p.avatar))))
@@ -125,7 +135,9 @@ export async function buildSummaries(payload: Payload, userId: string, drafts: S
       : null
   }
 
-  return drafts.map(({ parsed, suggestion: x, account, receivedAt, complete }) => {
+  return drafts.map((d) => {
+    const { parsed, suggestion: x, account, receivedAt, complete } = d
+    const key = keyOf(d)
     const picks = (x.picks ?? [])
       .map((p) => {
         const c = category(p.category)
@@ -153,6 +165,7 @@ export async function buildSummaries(payload: Payload, userId: string, drafts: S
       possibleDuplicate: x.possibleDuplicate
         ? { title: x.possibleDuplicate.title, amount: x.possibleDuplicate.amount, date: x.possibleDuplicate.date }
         : null,
+      alert: key ? unusualAmount(parseFloat(parsed.amount), amounts.get(key) ?? []) : null,
       source: parsed.provider === 'gpay' || parsed.provider === 'phonepe' ? parsed.provider : 'sms',
       picks,
       picksKind: picks.length ? (x.picksKind ?? null) : null,

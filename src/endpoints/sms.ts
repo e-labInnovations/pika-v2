@@ -1,7 +1,9 @@
 import type { PayloadHandler } from 'payload'
 import type { User } from '@/payload-types'
 import { smsSenderPatterns } from '../utilities/sms/parse'
-import { ingestSms, type IncomingSms } from '../utilities/sms/ingest'
+import { ingestSmsBatch, type IncomingSms } from '../utilities/sms/ingest'
+import { balanceAlerts } from '../utilities/sms/alerts'
+import { confirmCompleteSms, smsDigest } from '../utilities/sms/digest'
 import { confirmCapturedSms, dismissCapturedSms, undoAutoConfirmedSms, type ConfirmOverrides } from '../utilities/sms/confirm'
 import { replyToSms } from '../utilities/sms/reply'
 import { refineSms } from '../utilities/sms/refine'
@@ -30,6 +32,7 @@ export const smsSendersHandler: PayloadHandler = async (req) => {
  * POST /api/sms/ingest
  * Body: { messages: [{ sender, body, receivedAt }] } (at most 200)
  * Safe to retry: an SMS already received is reported as "exists".
+ * `balanceAlerts`: accounts whose balance in these SMS disagrees with Pika's.
  */
 export const smsIngestHandler: PayloadHandler = async (req) => {
   if (!req.user) return unauthorized()
@@ -47,8 +50,10 @@ export const smsIngestHandler: PayloadHandler = async (req) => {
   }
 
   try {
-    const results = await ingestSms(req.payload, String(req.user.id), messages)
-    return Response.json({ results })
+    const userId = String(req.user.id)
+    const { results, balanceAccounts } = await ingestSmsBatch(req.payload, userId, messages)
+    // Once per call, after every message is saved; never fails the ingest.
+    return Response.json({ results, balanceAlerts: await balanceAlerts(req.payload, userId, balanceAccounts) })
   } catch (e) {
     return errorResponse(e)
   }
@@ -117,6 +122,26 @@ export const smsRefineHandler: PayloadHandler = async (req) => {
         image: typeof body.image === 'string' && body.image ? { base64: body.image, mimeType: body.mimeType ?? 'image/jpeg' } : null,
       }),
     )
+  } catch (e) {
+    return errorResponse(e)
+  }
+}
+
+/** GET /api/sms/digest — the evening reminder: pending count, one-tap count, total, newest five */
+export const smsDigestHandler: PayloadHandler = async (req) => {
+  if (!req.user) return unauthorized()
+  try {
+    return Response.json(await smsDigest(req.payload, req.user as User))
+  } catch (e) {
+    return errorResponse(e)
+  }
+}
+
+/** POST /api/sms/confirm-complete — "Add all": confirms every pending SMS one tap could add */
+export const smsConfirmCompleteHandler: PayloadHandler = async (req) => {
+  if (!req.user) return unauthorized()
+  try {
+    return Response.json(await confirmCompleteSms(req.payload, req.user as User))
   } catch (e) {
     return errorResponse(e)
   }
