@@ -16,6 +16,8 @@ export type PastUse = {
   category: string | null
   person: string | null
   date: string
+  /** Found by the payee's name in its title / note, not by the SMS merchant or person. */
+  byName?: boolean
 }
 
 export const MAX_PICKS = 3
@@ -25,6 +27,8 @@ export const PICK_LABEL_MAX = 24
 const MULTI_TITLES = 3
 const MULTI_CATEGORIES = 2
 const HISTORY_LIMIT = 50
+/** Uses this recent count double: purposes change (a loan repaid, a new monthly kuri). */
+const RECENT_MS = 90 * 24 * 3600_000
 
 const idOf = (v: unknown): string | null =>
   v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
@@ -83,13 +87,71 @@ export async function loadPayeeHistory(
   return [...byId.values()].sort((a, b) => b.date.localeCompare(a.date))
 }
 
+/** The payee's name as typed in hand-entered titles: "FAISAL -" → "faisal", "anshid98mm@o" → "anshid". */
+export function payeeNameWord(merchant: string | null | undefined): string | null {
+  const word = String(merchant ?? '').toLowerCase().match(/[a-z]+/)?.[0] ?? null
+  return word && word.length >= 3 ? word : null
+}
+
+/** Whether a title or note names the payee (as a word: "ash" is not in "cash"). */
+export function mentionsPayee(word: string, ...texts: (string | null | undefined)[]): boolean {
+  const re = new RegExp(`(^|[^a-z])${word}([^a-z]|$)`, 'i')
+  return texts.some((t) => !!t && re.test(t))
+}
+
+/**
+ * Transactions of the same type naming the payee in their title or note ("Lent to
+ * Faisal" typed by hand), for a payee paid for many things. SMS-confirmed ones are left
+ * out: their note names their own merchant, which may only share a first name.
+ */
+export async function loadNamedHistory(
+  payload: Payload,
+  userId: string,
+  q: { merchant: string | null; type: string },
+): Promise<PastUse[]> {
+  const word = payeeNameWord(q.merchant)
+  if (!word) return []
+  const res = await payload.find({
+    collection: 'transactions',
+    where: {
+      and: [
+        { user: { equals: userId } },
+        { type: { equals: q.type } },
+        { or: [{ source: { exists: false } }, { source: { not_equals: 'sms' } }] },
+        { or: [{ title: { contains: word } }, { note: { contains: word } }] },
+      ],
+    },
+    sort: '-date',
+    limit: HISTORY_LIMIT,
+    depth: 0,
+    select: { title: true, note: true, category: true, person: true, date: true },
+  })
+  return res.docs
+    .filter((t) => String(t.title ?? '').trim() && mentionsPayee(word, t.title as string, t.note as string))
+    .map((t) => ({
+      txId: String(t.id),
+      title: String(t.title).trim(),
+      category: idOf(t.category),
+      person: idOf(t.person),
+      date: String(t.date ?? ''),
+      byName: true,
+    }))
+}
+
+/** History plus the named entries not already in it, newest first. */
+export function withNamed(history: PastUse[], named: PastUse[]): PastUse[] {
+  const seen = new Set(history.map((h) => h.txId))
+  return [...history, ...named.filter((n) => !seen.has(n.txId))].sort((a, b) => b.date.localeCompare(a.date))
+}
+
 /**
  * A payee whose last title says little about this payment: a person (lent, rent, a
  * share of a bill), or a shop used for many different things. A payee not saved on a
  * person but mostly paid with one picked ("MOHAMMED ASH" → Ashar) counts as a person.
  */
-export function isMultiPurpose(history: PastUse[], isPerson: boolean): boolean {
+export function isMultiPurpose(all: PastUse[], isPerson: boolean): boolean {
   if (isPerson) return true
+  const history = all.filter((h) => !h.byName)
   if (history.length && history.filter((h) => h.person).length * 2 >= history.length) return true
   const titles = new Set(history.map((h) => titleKey(h.title)))
   const cats = new Set(history.map((h) => h.category).filter(Boolean))
@@ -112,11 +174,24 @@ export function usualPerson(history: PastUse[]): string | null {
   return top && top[1].n * 2 >= history.length ? top[0] : null
 }
 
-/** The category used most often, the most recent use breaking ties. */
+/**
+ * How much one past use counts: double within 90 days before `at`. A use found only by
+ * the payee's name counts a quarter: it fills empty chips, rarely outranks a real one.
+ */
+export function useWeight(h: Pick<PastUse, 'date' | 'byName'>, at?: Date | null): number {
+  const age = at ? at.getTime() - Date.parse(h.date) : NaN
+  const recent = age >= 0 && age <= RECENT_MS ? 2 : 1
+  return h.byName ? recent / 4 : recent
+}
+
+/**
+ * The category used most often, the most recent use breaking ties. Plain counts over the
+ * payee's own uses: recency weighting and named uses made it worse in the replay.
+ */
 export function mostFrequentCategory(history: PastUse[]): string | null {
   const counts = new Map<string, { n: number; first: number }>()
   history.forEach((h, i) => {
-    if (!h.category) return
+    if (!h.category || h.byName) return
     const c = counts.get(h.category) ?? { n: 0, first: i }
     c.n += 1
     counts.set(h.category, c)
@@ -125,16 +200,17 @@ export function mostFrequentCategory(history: PastUse[]): string | null {
 }
 
 /**
- * The payee's most common (title, category) pairs; history is newest first. One chip
- * per title: the same title filed under two categories keeps its more common one.
+ * The payee's most common (title, category) pairs; history is newest first, and uses in
+ * the 90 days before `at` count double. One chip per title: the same title filed under
+ * two categories keeps its more common one.
  */
-export function purposePicks(history: PastUse[], limit = MAX_PICKS): SmsPick[] {
+export function purposePicks(history: PastUse[], at?: Date | null, limit = MAX_PICKS): SmsPick[] {
   const groups = new Map<string, { pick: SmsPick; n: number; first: number }>()
   history.forEach((h, i) => {
     if (!h.category) return
     const key = `${titleKey(h.title)}|${h.category}`
     const g = groups.get(key) ?? { pick: { category: h.category, title: h.title }, n: 0, first: i }
-    g.n += 1
+    g.n += useWeight(h, at)
     groups.set(key, g)
   })
   const titles = new Set<string>()

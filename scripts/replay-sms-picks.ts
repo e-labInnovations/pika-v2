@@ -3,6 +3,7 @@
  * against real data. Read-only: it only runs SELECTs.
  *
  *   npx tsx scripts/replay-sms-picks.ts --db postgres://… --user <id> [--since 2026-10-01]
+ *     [--no-named] [--no-recency]   (turn off the named history / recency weighting, to compare)
  *
  * Replays every confirmed SMS in time order. Each is given the picks the new ingest
  * would show, built only from what existed before it (earlier confirmed SMS with the
@@ -19,7 +20,17 @@ import { createRequire } from 'node:module'
 import { cosine, embed, EMBEDDING_MODEL } from '../src/utilities/ai/embeddings'
 import { HISTORY_FETCH_LIMIT } from '../src/utilities/ai/user-history'
 import { SCORE_THRESHOLD } from '../src/utilities/ai/minilm'
-import { categoryPicks, isMultiPurpose, mostFrequentCategory, purposePicks, type PastUse, type SmsPick } from '../src/utilities/sms/picks'
+import {
+  categoryPicks,
+  isMultiPurpose,
+  mentionsPayee,
+  mostFrequentCategory,
+  payeeNameWord,
+  purposePicks,
+  withNamed,
+  type PastUse,
+  type SmsPick,
+} from '../src/utilities/sms/picks'
 import { askableMerchant } from '../src/utilities/sms/newMerchant'
 import { aggregatorTitle, payeeTokens, normPayee } from '../src/utilities/sms/ingest'
 
@@ -37,12 +48,25 @@ const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) 
 const db = option('--db') ?? 'postgres://postgres:local@127.0.0.1:55432/pika'
 const userId = option('--user')
 const since = option('--since') ?? '2000-01-01'
+const useNamed = !args.includes('--no-named')
+const useRecency = !args.includes('--no-recency')
 if (!userId) {
   console.error('usage: npx tsx scripts/replay-sms-picks.ts --db <url> --user <id> [--since YYYY-MM-DD]')
   process.exit(1)
 }
 
-type Tx = { id: string; title: string; type: string; category: string | null; person: string | null; date: string; ms: number; active: boolean }
+type Tx = {
+  id: string
+  title: string
+  note: string | null
+  source: string | null
+  type: string
+  category: string | null
+  person: string | null
+  date: string
+  ms: number
+  active: boolean
+}
 type Sms = {
   id: string
   receivedAt: string
@@ -64,7 +88,7 @@ async function main() {
   const q = async <T>(sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows as T[]
 
   const txs = await q<Tx>(
-    `select id, coalesce(title,'') title, type::text, category_id category, person_id person, to_json(date)#>>'{}' date,
+    `select id, coalesce(title,'') title, note, source::text source, type::text, category_id category, person_id person, to_json(date)#>>'{}' date,
             (coalesce(is_active,true) and deleted_at is null) active
        from transactions where user_id = $1 order by date`,
     [userId],
@@ -173,7 +197,17 @@ async function main() {
 
     let picks: SmsPick[]
     if (multi) {
-      picks = purposePicks(history)
+      // Same rule as loadNamedHistory: hand-entered (non-SMS) transactions naming the payee.
+      const word = useNamed ? payeeNameWord(merchant) : null
+      const named: PastUse[] = word
+        ? txs
+            .filter((t) => t.active && t.type === type && t.source !== 'sms' && t.ms < atMs && t.id !== s.tx.id && t.title.trim())
+            .filter((t) => mentionsPayee(word, t.title, t.note))
+            .map((t) => ({ txId: t.id, title: t.title.trim(), category: t.category, person: t.person, date: t.date, byName: true }))
+        : []
+      const pool = withNamed(history, named)
+      const when = useRecency ? new Date(atMs) : null
+      picks = purposePicks(pool, when)
       const p = stats.purpose
       p.n++
       if (picks.length) p.withPicks++
@@ -182,7 +216,7 @@ async function main() {
       if (picks.some((x) => x.category === final.category && x.title && norm(x.title) === final.title)) p.both++
       if (old.title && norm(old.title) === final.title) p.oldTitleRight++
       if (old.category === final.category) p.oldCatRight++
-      if (mostFrequentCategory(history) === final.category) p.defaultCatRight++
+      if (mostFrequentCategory(pool) === final.category) p.defaultCatRight++
       if (examples.length < 12)
         examples.push(
           `  ${(merchant ?? '').padEnd(14)} final "${s.tx.title}" [${catOf.get(final.category ?? '')?.name}]  picks: ${picks.map((x) => x.title).join(' | ') || '—'}`,
