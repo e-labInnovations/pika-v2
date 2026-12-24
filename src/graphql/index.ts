@@ -7,6 +7,7 @@ import { balanceCheckQueries } from './balanceChecks'
 import { statementMutations } from './statements'
 import { recurringQueries } from './recurring'
 import { duplicateQueries } from './duplicates'
+import { smsIdentifyQueries } from './smsIdentify'
 import { searchQueries } from './search'
 import { categoryReviewQueries } from './categoryReview'
 import { personStatementQueries } from './personStatement'
@@ -19,6 +20,7 @@ export const graphQLQueries = () => ({
   ...balanceCheckQueries(),
   ...recurringQueries(),
   ...duplicateQueries(),
+  ...smsIdentifyQueries(),
   ...searchQueries(),
   ...categoryReviewQueries(),
   ...personStatementQueries(),

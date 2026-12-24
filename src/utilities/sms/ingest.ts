@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import type { Payload } from 'payload'
 import { isUpiAppSender, looksFinancial, parseMandateSetup, parseSms, providerForSender, type ParsedSms } from './parse'
 import { reminderFromMandate } from './mandate'
+import { lastAccountForProvider } from './accountLearning'
 import { refineUpiCredit } from './upiApps'
 import type { User } from '@/payload-types'
 import { findPossibleDuplicates } from '../duplicates'
@@ -430,6 +431,7 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
   let accounts: AccountRow[] | null = null
   let people: PersonRow[] | null = null
   let auto: AutoConfirmSettings | null = null
+  const lastByProvider = new Map<ParsedSms['provider'], string | null>()
   const results: IngestResult[] = []
   // Pending / auto results still waiting for their card summary, filled in one batch.
   const drafts: { result: IngestResult; draft: SummaryDraft }[] = []
@@ -470,6 +472,12 @@ export async function ingestSms(payload: Payload, userId: string, messages: Inco
     if (parsed) {
       accounts ??= await loadAccounts(payload, userId)
       account = resolveAccount(accounts, parsed.accountHints)
+      // No account number in the SMS at all: the account its bank's SMS last went to.
+      if (!account && !parsed.accountHints.length) {
+        if (!lastByProvider.has(parsed.provider))
+          lastByProvider.set(parsed.provider, await lastAccountForProvider(payload, userId, parsed.provider))
+        account = lastByProvider.get(parsed.provider) ?? null
+      }
       duplicateOf = await findDuplicate(payload, userId, parsed, account, msg.receivedAt)
       if (!duplicateOf) {
         people ??= await loadPeople(payload, userId)

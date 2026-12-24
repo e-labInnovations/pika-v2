@@ -3,6 +3,7 @@ import type { User } from '@/payload-types'
 import type { ParsedSms } from './parse'
 import { defaultNote, normPayee, payeeTokens, type SmsSuggestion } from './ingest'
 import { checkPartsTotal, type SmsPart } from './split'
+import { learnIdentifiers } from './accountLearning'
 
 /** Fields the user may change before confirming. Anything omitted comes from the suggestion. */
 export type ConfirmOverrides = Partial<{
@@ -101,7 +102,20 @@ export async function confirmCapturedSms(
   const s = (sms.suggestion ?? {}) as Partial<SmsSuggestion>
 
   const parts = overrides.parts ?? s.parts ?? []
-  if (parts.length) return confirmSplit(payload, user, id, sms, parsed, s, parts, overrides)
+  // The SMS matched no account and the user picked one: learn its identifiers, so the
+  // next SMS from that account matches by itself. Best effort, after the confirm.
+  const learn = async () => {
+    if (idOf(sms.account) || !overrides.account || !parsed.accountHints?.length) return
+    await learnIdentifiers(payload, user, overrides.account, parsed.accountHints).catch((e) =>
+      payload.logger.warn(`Learning SMS identifiers failed: ${(e as Error).message}`),
+    )
+  }
+
+  if (parts.length) {
+    const result = await confirmSplit(payload, user, id, sms, parsed, s, parts, overrides)
+    await learn()
+    return result
+  }
 
   const type = overrides.type ?? s.type ?? parsed.type
   const category = overrides.category ?? s.category ?? null
@@ -185,6 +199,7 @@ export async function confirmCapturedSms(
     overrideAccess: false,
     data: { status: 'confirmed', transaction: tx.id, account, autoUndone: false },
   })
+  await learn()
   return { transaction: String(tx.id), linked }
 }
 
