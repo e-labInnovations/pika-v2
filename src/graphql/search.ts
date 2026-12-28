@@ -1,6 +1,7 @@
 import { GraphQLList, GraphQLNonNull, GraphQLScalarType, GraphQLString, Kind } from 'graphql'
 import { similarTransactionIds } from '../utilities/ai/user-history'
 import { searchSummary } from '../utilities/search/searchSummary'
+import { historyTotals } from '../utilities/search/historyTotals'
 import { calculateInsights } from '../utilities/insights'
 import { budgetsOverview } from '../utilities/budgets'
 import { getUserTimezone } from '../utilities/getUserTimezone'
@@ -40,6 +41,28 @@ export const searchQueries = () => ({
       const tz = await getUserTimezone(req)
       const { where: _where, ...summary } = await searchSummary(req.payload, String(req.user.id), args.where, tz)
       return summary
+    },
+  },
+  /**
+   * query { historyTotals(where: {...}, from: "...", to: "...") }
+   * Exact per-day and per-month totals for the History list between from and to (the
+   * same where the app lists with). { days: [{day, count, out, in, moved}], months: [...] }
+   */
+  historyTotals: {
+    type: new GraphQLNonNull(AnyJSON),
+    args: {
+      where: { type: AnyJSON },
+      from: { type: new GraphQLNonNull(GraphQLString) },
+      to: { type: new GraphQLNonNull(GraphQLString) },
+    },
+    resolve: async (
+      _: unknown,
+      args: { where?: Record<string, unknown> | null; from: string; to: string },
+      { req }: { req: any },
+    ) => {
+      if (!req.user) throw new Error('Unauthorized')
+      const tz = await getUserTimezone(req)
+      return historyTotals(req.payload, String(req.user.id), args.where, args.from, args.to, tz)
     },
   },
   /** query { insights } — what stands out this month (see utilities/insights.ts). */
