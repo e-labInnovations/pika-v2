@@ -20,6 +20,8 @@ import * as migration_20261213_000000_add_transaction_paid_by from './20261213_0
 import * as migration_20261213_000001_mcp_person_budget_tools from './20261213_000001_mcp_person_budget_tools';
 import * as migration_20261228_000000_add_push from './20261228_000000_add_push';
 import * as migration_20261228_000001_push_campaigns from './20261228_000001_push_campaigns';
+import * as migration_20261228_000010_duplicate_dismissals from './20261228_000010_duplicate_dismissals';
+import * as migration_20261228_000020_push_opens_sms_sync from './20261228_000020_push_opens_sms_sync';
 export const migrations = [
   {
     up: migration_20260404_060059.up,
@@ -125,5 +127,15 @@ export const migrations = [
     up: migration_20261228_000001_push_campaigns.up,
     down: migration_20261228_000001_push_campaigns.down,
     name: '20261228_000001_push_campaigns',
+  },
+  {
+    up: migration_20261228_000010_duplicate_dismissals.up,
+    down: migration_20261228_000010_duplicate_dismissals.down,
+    name: '20261228_000010_duplicate_dismissals',
+  },
+  {
+    up: migration_20261228_000020_push_opens_sms_sync.up,
+    down: migration_20261228_000020_push_opens_sms_sync.down,
+    name: '20261228_000020_push_opens_sms_sync',
   },
 ];

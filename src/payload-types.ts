@@ -88,6 +88,7 @@ export interface Config {
     'push-devices': PushDevice;
     'push-log': PushLog;
     'push-campaigns': PushCampaign;
+    'duplicate-dismissals': DuplicateDismissal;
     'payload-mcp-api-keys': PayloadMcpApiKey;
     'oauth-codes': OauthCode;
     'payload-kv': PayloadKv;
@@ -125,6 +126,7 @@ export interface Config {
     'push-devices': PushDevicesSelect<false> | PushDevicesSelect<true>;
     'push-log': PushLogSelect<false> | PushLogSelect<true>;
     'push-campaigns': PushCampaignsSelect<false> | PushCampaignsSelect<true>;
+    'duplicate-dismissals': DuplicateDismissalsSelect<false> | DuplicateDismissalsSelect<true>;
     'payload-mcp-api-keys': PayloadMcpApiKeysSelect<false> | PayloadMcpApiKeysSelect<true>;
     'oauth-codes': OauthCodesSelect<false> | OauthCodesSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
@@ -436,6 +438,7 @@ export interface Person {
     | number
     | boolean
     | null;
+  openSince?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -786,7 +789,7 @@ export interface PushDevice {
 export interface PushLog {
   id: string;
   user: string | User;
-  kind: 'digest' | 'bills' | 'balance' | 'weekly' | 'transaction' | 'announcement';
+  kind: 'digest' | 'bills' | 'balance' | 'weekly' | 'transaction' | 'announcement' | 'sms_sync';
   tag?: string | null;
   title?: string | null;
   status?: ('sent' | 'failed' | 'no-devices' | 'pending' | 'skipped') | null;
@@ -795,6 +798,7 @@ export interface PushLog {
   failed?: number | null;
   errorCodes?: string | null;
   campaign?: (string | null) | PushCampaign;
+  openedAt?: string | null;
   key?: string | null;
   updatedAt: string;
   createdAt: string;
@@ -835,8 +839,35 @@ export interface PushCampaign {
   devices?: number | null;
   sent?: number | null;
   failed?: number | null;
+  /**
+   * Users who tapped the notification (from the push log).
+   */
+  opened?: number | null;
   sentAt?: string | null;
   lastError?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "duplicate-dismissals".
+ */
+export interface DuplicateDismissal {
+  id: string;
+  user: string | User;
+  kind: 'transactions' | 'categories' | 'unused-category';
+  /**
+   * Transaction or category ids this answer is about.
+   */
+  ids:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1221,6 +1252,10 @@ export interface PayloadLockedDocument {
         value: string | PushCampaign;
       } | null)
     | ({
+        relationTo: 'duplicate-dismissals';
+        value: string | DuplicateDismissal;
+      } | null)
+    | ({
         relationTo: 'payload-mcp-api-keys';
         value: string | PayloadMcpApiKey;
       } | null)
@@ -1405,6 +1440,7 @@ export interface PeopleSelect<T extends boolean = true> {
   lastTransactionAt?: T;
   totalSummary?: T;
   openShares?: T;
+  openSince?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -1674,6 +1710,7 @@ export interface PushLogSelect<T extends boolean = true> {
   failed?: T;
   errorCodes?: T;
   campaign?: T;
+  openedAt?: T;
   key?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1696,8 +1733,20 @@ export interface PushCampaignsSelect<T extends boolean = true> {
   devices?: T;
   sent?: T;
   failed?: T;
+  opened?: T;
   sentAt?: T;
   lastError?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "duplicate-dismissals_select".
+ */
+export interface DuplicateDismissalsSelect<T extends boolean = true> {
+  user?: T;
+  kind?: T;
+  ids?: T;
   updatedAt?: T;
   createdAt?: T;
 }

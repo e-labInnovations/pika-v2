@@ -217,7 +217,16 @@ describe('Server push', () => {
     expect(res).toMatchObject({ sent: 1, failed: 1, removed: 1 })
     const [msg] = fcm.calls
     expect(msg.android).toMatchObject({ priority: 'high', ttl: 3_600_000 })
-    expect(msg.data).toEqual({ kind: 'transaction', title: 'Tea -₹20', body: 'Added', tag: 'tx-1', url: '/transactions/1', card: '{"a":1}' })
+    expect(msg.data).toEqual({
+      kind: 'transaction',
+      title: 'Tea -₹20',
+      body: 'Added',
+      tag: 'tx-1',
+      url: '/transactions/1',
+      card: '{"a":1}',
+      // The push-log row of this attempt, sent back when the notification is tapped.
+      logId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
     expect(Object.values(msg.data).every((v) => typeof v === 'string')).toBe(true)
     const left = await payload.find({ collection: 'push-devices', where: { user: { equals: user.id } }, depth: 0 })
     expect(left.docs.map((d) => d.token)).toEqual([TOKEN('main')])

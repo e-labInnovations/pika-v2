@@ -78,7 +78,7 @@ export const PushCampaigns: CollectionConfig = {
   labels: { singular: 'Push campaign', plural: 'Push campaigns' },
   admin: {
     useAsTitle: 'title',
-    defaultColumns: ['title', 'status', 'audience', 'scheduledAt', 'sent', 'failed', 'sentAt'],
+    defaultColumns: ['title', 'status', 'audience', 'scheduledAt', 'sent', 'failed', 'opened', 'sentAt'],
     group: 'Push notifications',
     description: 'Send a notification to some users, a role or everyone. Save, then "Send now", or schedule it.',
   },
@@ -180,6 +180,12 @@ export const PushCampaigns: CollectionConfig = {
     { name: 'devices', type: 'number', access: systemOnly, admin: { position: 'sidebar', readOnly: true, description: 'Phones the push was offered to.' } },
     { name: 'sent', type: 'number', access: systemOnly, admin: { position: 'sidebar', readOnly: true } },
     { name: 'failed', type: 'number', access: systemOnly, admin: { position: 'sidebar', readOnly: true } },
+    {
+      name: 'opened',
+      type: 'number',
+      access: systemOnly,
+      admin: { position: 'sidebar', readOnly: true, description: 'Users who tapped the notification (from the push log).' },
+    },
     { name: 'sentAt', type: 'date', access: systemOnly, admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } } },
     { name: 'lastError', type: 'textarea', access: systemOnly, admin: { position: 'sidebar', readOnly: true } },
   ],

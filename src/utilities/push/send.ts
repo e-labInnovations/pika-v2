@@ -15,7 +15,10 @@ import type { Messaging } from 'firebase-admin/messaging'
  * notification, so the FCM `data` map below is the whole contract with the phone.
  */
 
-export const PUSH_KINDS = ['digest', 'bills', 'balance', 'weekly', 'transaction', 'announcement'] as const
+export const PUSH_KINDS = ['digest', 'bills', 'balance', 'weekly', 'transaction', 'announcement', 'sms_sync'] as const
+
+/** Kinds the phone never shows (no title or text is sent): they can't be opened. */
+export const SILENT_KINDS: readonly PushKind[] = ['sms_sync']
 export type PushKind = (typeof PUSH_KINDS)[number]
 
 export type PushMessage = {
@@ -30,6 +33,11 @@ export type PushMessage = {
   image?: string
   /** Kind-specific extras (`card`, `pending`, `total` …); stringified as they are. */
   extra?: Record<string, string>
+  /**
+   * Nothing to show: `title` and `body` stay in push-log but are not sent, so a build
+   * that doesn't know the kind (it draws any unknown kind that has a title) shows nothing.
+   */
+  silent?: boolean
 }
 
 export type PushResult = {
@@ -60,6 +68,8 @@ const TTL_MS: Record<PushKind, number> = {
   balance: 12 * 60 * 60_000,
   weekly: 12 * 60 * 60_000,
   announcement: 24 * 60 * 60_000,
+  // A wake-up hours late is still worth it (the phone was off); a day late, the next one is due.
+  sms_sync: 4 * 60 * 60_000,
 }
 
 /**
@@ -168,17 +178,20 @@ export function resetPushClient(): void {
   deviceCache.clear()
 }
 
-/** The FCM `data` map: every value a string. */
-export function pushData(message: PushMessage): Record<string, string> {
+/**
+ * The FCM `data` map: every value a string. `logId` is the push-log row of this attempt:
+ * the phone sends it back when the notification is tapped (POST /api/push/opened).
+ */
+export function pushData(message: PushMessage, logId?: string | null): Record<string, string> {
   const data: Record<string, string> = {
     kind: message.kind,
-    title: message.title,
-    body: message.body,
+    ...(message.silent ? {} : { title: message.title, body: message.body }),
     tag: message.tag,
     url: message.url,
     ...(message.image ? { image: message.image } : {}),
   }
   for (const [k, v] of Object.entries(message.extra ?? {})) data[k] = String(v)
+  if (logId) data.logId = logId
   return data
 }
 
@@ -219,12 +232,36 @@ async function recordAttempt(payload: Payload, userId: string, message: PushMess
  * unregistered/invalid are deleted.
  */
 export async function sendPush(payload: Payload, userId: string, message: PushMessage, opts: SendOptions = {}): Promise<PushResult> {
-  const result = await deliver(payload, userId, message)
-  await recordAttempt(payload, userId, message, result, opts)
+  // The row exists before the send, so the message can carry its id (open tracking).
+  const logId = opts.logId ?? (await openAttempt(payload, userId, message, opts))
+  const result = await deliver(payload, userId, message, logId)
+  await recordAttempt(payload, userId, message, result, { ...opts, logId })
   return result
 }
 
-async function deliver(payload: Payload, userId: string, message: PushMessage): Promise<PushResult> {
+/** A `pending` push-log row for an attempt that has no claim row; its id, or null (then recordAttempt adds one). */
+async function openAttempt(payload: Payload, userId: string, message: PushMessage, opts: SendOptions): Promise<string | null> {
+  try {
+    const row = await payload.create({
+      collection: 'push-log',
+      data: {
+        user: userId,
+        kind: message.kind,
+        tag: message.tag,
+        title: message.title.slice(0, 200),
+        status: 'pending',
+        ...(opts.campaign ? { campaign: opts.campaign } : {}),
+      },
+      depth: 0,
+    })
+    return String(row.id)
+  } catch (e) {
+    payload.logger.warn(`Push log for ${message.tag} failed: ${(e as Error).message}`)
+    return null
+  }
+}
+
+async function deliver(payload: Payload, userId: string, message: PushMessage, logId: string | null): Promise<PushResult> {
   const fcm = await messaging(payload)
   if (!fcm) {
     if (!warned) {
@@ -247,7 +284,7 @@ async function deliver(payload: Payload, userId: string, message: PushMessage): 
   try {
     const res = await fcm.sendEachForMulticast({
       tokens,
-      data: pushData(message),
+      data: pushData(message, logId),
       android: { priority: 'high', ttl: TTL_MS[message.kind] },
     })
     const dead = res.responses

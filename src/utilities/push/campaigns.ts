@@ -60,15 +60,17 @@ export async function claimCampaign(payload: Payload, id: string, from: ClaimFro
   return res.rows.length === 1
 }
 
-type Totals = { devices: number; sent: number; failed: number }
+type Totals = { devices: number; sent: number; failed: number; opened: number }
 
 /**
  * The campaign's counters from push-log: each user's latest attempt (a user retried
- * after a passing error counts once, with the newer outcome).
+ * after a passing error counts once, with the newer outcome). `opened`: users who
+ * tapped any of their copies.
  */
 export async function campaignTotals(payload: Payload, id: string): Promise<Totals> {
   const res = await db(payload).drizzle.execute(sql`
-    SELECT COALESCE(SUM("devices"), 0) AS "devices", COALESCE(SUM("sent"), 0) AS "sent", COALESCE(SUM("failed"), 0) AS "failed"
+    SELECT COALESCE(SUM("devices"), 0) AS "devices", COALESCE(SUM("sent"), 0) AS "sent", COALESCE(SUM("failed"), 0) AS "failed",
+      (SELECT COUNT(DISTINCT "user_id") FROM "push_log" WHERE "campaign_id" = ${id} AND "opened_at" IS NOT NULL) AS "opened"
     FROM (
       SELECT DISTINCT ON ("user_id") "devices", "sent", "failed"
       FROM "push_log"
@@ -76,7 +78,19 @@ export async function campaignTotals(payload: Payload, id: string): Promise<Tota
       ORDER BY "user_id", "created_at" DESC
     ) latest`)
   const r = res.rows[0] ?? {}
-  return { devices: Number(r.devices ?? 0), sent: Number(r.sent ?? 0), failed: Number(r.failed ?? 0) }
+  return { devices: Number(r.devices ?? 0), sent: Number(r.sent ?? 0), failed: Number(r.failed ?? 0), opened: Number(r.opened ?? 0) }
+}
+
+/**
+ * Refreshes the campaign's `opened` counter after a tap. Plain SQL: no hooks, and
+ * `updated_at` stays as it is (a sending run's liveness signal, see STALE_MS).
+ */
+export async function refreshCampaignOpened(payload: Payload, id: string): Promise<void> {
+  await db(payload).drizzle.execute(sql`
+    UPDATE "push_campaigns" SET "opened" = (
+      SELECT COUNT(DISTINCT "user_id") FROM "push_log" WHERE "campaign_id" = ${id} AND "opened_at" IS NOT NULL
+    )
+    WHERE "id" = ${id}`)
 }
 
 /** Users in the audience now, plus any reached before who have since left it. */

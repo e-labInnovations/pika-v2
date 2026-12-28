@@ -89,3 +89,18 @@ export function weeklyMessage(userId: string, w: WeeklyContent, currency: string
     image: signedImageUrl('weekly', userId, w.end),
   }
 }
+
+/**
+ * Silent wake-up: the phone scans its SMS inbox and uploads bank SMS it missed (a
+ * battery manager stopped it), showing nothing. Title and text are for push-log only.
+ */
+export function smsSyncMessage(): PushMessage {
+  return {
+    kind: 'sms_sync',
+    title: 'Bank SMS wake-up',
+    body: '',
+    tag: 'sms-sync',
+    url: '/settings/sms',
+    silent: true,
+  }
+}

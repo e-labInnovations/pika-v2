@@ -2,6 +2,7 @@ import type { PayloadHandler } from 'payload'
 import { IMAGE_EXT, IMAGE_KINDS, verifyImageSignature, type ImageKind } from '../utilities/push/sign'
 import { campaignPicture } from '../utilities/push/campaignImage'
 import { balanceContent, billsContent, digestContent, loadPrefs, parseDateKey, weeklyContent } from '../utilities/push/content'
+import { refreshCampaignOpened } from '../utilities/push/campaigns'
 
 const unauthorized = () => Response.json({ errors: [{ message: 'Unauthorized' }] }, { status: 401 })
 const bad = (message: string) => Response.json({ errors: [{ message }] }, { status: 400 })
@@ -55,6 +56,37 @@ export const pushRegisterHandler: PayloadHandler = async (req) => {
     req.payload.logger.warn(`Push register failed: ${(e as Error).message}`)
     return Response.json({ errors: [{ message: 'Could not register this device' }] }, { status: 500 })
   }
+}
+
+const LOG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * POST /api/push/opened  { logId }  (signed in) — a Pika notification was tapped.
+ * Sets push-log.openedAt the first time only, and only on the caller's own row; an
+ * unknown, foreign or already opened id changes nothing. Always 204 once signed in and
+ * well formed, so it tells nobody whether an id exists.
+ */
+export const pushOpenedHandler: PayloadHandler = async (req) => {
+  if (!req.user) return unauthorized()
+  const body = await readBody(req)
+  const logId = typeof body?.logId === 'string' ? body.logId.trim() : ''
+  if (!LOG_ID_RE.test(logId)) return bad('"logId" must be a push log id')
+  try {
+    // push-log is admin-only and read-only through the API, so this is an
+    // administrative write; the row is pinned to req.user by the where clause.
+    const res = await req.payload.update({
+      collection: 'push-log',
+      where: { and: [{ id: { equals: logId } }, { user: { equals: req.user.id } }, { openedAt: { exists: false } }] },
+      data: { openedAt: new Date().toISOString() },
+      depth: 0,
+      select: { campaign: true },
+    })
+    const campaign = res.docs[0]?.campaign
+    if (campaign) await refreshCampaignOpened(req.payload, String(typeof campaign === 'object' ? campaign.id : campaign))
+  } catch (e) {
+    req.payload.logger.warn(`Push opened ${logId} failed: ${(e as Error).message}`)
+  }
+  return new Response(null, { status: 204 })
 }
 
 /** DELETE /api/push/register  { token }  (signed in) — on logout. Only the caller's own token is removed. */

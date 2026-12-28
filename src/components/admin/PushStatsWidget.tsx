@@ -1,10 +1,11 @@
 import type { WidgetServerProps } from 'payload'
 import type { User } from '@/payload-types'
-import { PUSH_KINDS } from '@/utilities/push/send'
+import { PUSH_KINDS, SILENT_KINDS } from '@/utilities/push/send'
 
 /**
- * Admin dashboard: push notifications in the last 7 days (sent vs failed per kind),
- * phones registered, and the latest campaigns. Admins only; Local API counts.
+ * Admin dashboard: push notifications in the last 7 days (sent vs failed per kind, and
+ * how many of the sent ones were tapped), phones registered, and the latest campaigns.
+ * Admins only; Local API counts.
  */
 
 const STATUS_COLOR: Record<string, string> = {
@@ -28,19 +29,33 @@ export default async function PushStatsWidget({ req }: WidgetServerProps) {
   const { payload } = req
   const since = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString()
 
-  const count = async (kind: string, status: string) =>
+  const count = async (kind: string, status: string, opened = false) =>
     (
       await payload.count({
         collection: 'push-log',
-        where: { and: [{ createdAt: { greater_than_equal: since } }, { kind: { equals: kind } }, { status: { equals: status } }] },
+        where: {
+          and: [
+            { createdAt: { greater_than_equal: since } },
+            { kind: { equals: kind } },
+            { status: { equals: status } },
+            ...(opened ? [{ openedAt: { exists: true } }] : []),
+          ],
+        },
       })
     ).totalDocs
+  const rate = (opened: number, sent: number) => (sent ? `${Math.round((opened / sent) * 100)}%` : '—')
 
   const [rows, devices, phonesOf, campaigns] = await Promise.all([
     Promise.all(
       PUSH_KINDS.map(async (kind) => {
-        const [sent, failed, none] = await Promise.all([count(kind, 'sent'), count(kind, 'failed'), count(kind, 'no-devices')])
-        return { kind, sent, failed, none }
+        const silent = SILENT_KINDS.includes(kind)
+        const [sent, failed, none, opened] = await Promise.all([
+          count(kind, 'sent'),
+          count(kind, 'failed'),
+          count(kind, 'no-devices'),
+          silent ? Promise.resolve(0) : count(kind, 'sent', true),
+        ])
+        return { kind, sent, failed, none, opened, silent }
       }),
     ),
     payload.count({ collection: 'push-devices' }).then((r) => r.totalDocs),
@@ -52,11 +67,13 @@ export default async function PushStatsWidget({ req }: WidgetServerProps) {
       sort: '-updatedAt',
       limit: 5,
       depth: 0,
-      select: { title: true, status: true, sent: true, failed: true, sentAt: true, scheduledAt: true },
+      select: { title: true, status: true, sent: true, failed: true, opened: true, sentAt: true, scheduledAt: true },
     }),
   ])
   const max = Math.max(1, ...rows.map((r) => r.sent + r.failed))
   const totals = rows.reduce((a, r) => ({ sent: a.sent + r.sent, failed: a.failed + r.failed }), { sent: 0, failed: 0 })
+  // Open rate over the kinds that show a notification.
+  const shown = rows.filter((r) => !r.silent).reduce((a, r) => ({ sent: a.sent + r.sent, opened: a.opened + r.opened }), { sent: 0, opened: 0 })
 
   return (
     <div className="twp" style={box}>
@@ -64,17 +81,20 @@ export default async function PushStatsWidget({ req }: WidgetServerProps) {
         Push notifications <span className="font-normal opacity-50">— last 7 days</span>
       </h3>
       <p className="mb-4 text-sm opacity-60">
-        {`${totals.sent} sent · ${totals.failed} failed · ${devices} phone${devices === 1 ? '' : 's'} registered (${phonesOf} user${phonesOf === 1 ? '' : 's'})`}
+        {`${totals.sent} sent · ${totals.failed} failed · ${shown.opened} opened (${rate(shown.opened, shown.sent)}) · ${devices} phone${devices === 1 ? '' : 's'} registered (${phonesOf} user${phonesOf === 1 ? '' : 's'})`}
       </p>
 
       <div className="space-y-2">
         {rows.map((r) => (
           <div key={r.kind} className="flex items-center gap-3 text-sm">
-            <span className="w-28 flex-shrink-0 capitalize">{r.kind}</span>
+            <span className="w-28 flex-shrink-0 capitalize">{r.kind.replace('_', ' ')}</span>
             <div className="flex h-3 flex-1 overflow-hidden rounded-full" style={{ background: 'var(--theme-elevation-100)' }}>
               <div style={{ width: `${(r.sent / max) * 100}%`, background: '#4ade80' }} />
               <div style={{ width: `${(r.failed / max) * 100}%`, background: '#f87171' }} />
             </div>
+            <span className="w-28 flex-shrink-0 text-right tabular-nums opacity-70" title="Opened (tapped) of sent">
+              {r.silent ? 'silent' : `${r.opened} opened · ${rate(r.opened, r.sent)}`}
+            </span>
             <span className="w-32 flex-shrink-0 text-right tabular-nums">
               <span style={{ color: '#4ade80' }}>{r.sent}</span>
               {' / '}
@@ -105,7 +125,7 @@ export default async function PushStatsWidget({ req }: WidgetServerProps) {
               style={{ background: 'var(--theme-elevation-100)', color: 'var(--theme-text)' }}
             >
               <span className="flex-1 truncate">{c.title}</span>
-              <span className="tabular-nums opacity-70">{c.status === 'sent' || c.status === 'failed' ? `${c.sent ?? 0} sent · ${c.failed ?? 0} failed` : ''}</span>
+              <span className="tabular-nums opacity-70">{c.status === 'sent' || c.status === 'failed' ? `${c.sent ?? 0} sent · ${c.failed ?? 0} failed · ${c.opened ?? 0} opened` : ''}</span>
               <span
                 className="rounded-full px-2 py-0.5 text-xs font-semibold capitalize"
                 style={{ color: STATUS_COLOR[String(c.status)] ?? 'inherit', border: `1px solid ${STATUS_COLOR[String(c.status)] ?? 'currentColor'}` }}

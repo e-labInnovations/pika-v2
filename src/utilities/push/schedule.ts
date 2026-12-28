@@ -1,6 +1,7 @@
 import type { Payload } from 'payload'
+import { sql } from '@payloadcms/db-postgres'
 import { addDays, billsContent, digestContent, loadPrefs, localClock, weeklyContent, isoWeek } from './content'
-import { billsMessage, digestMessage, weeklyMessage } from './messages'
+import { billsMessage, digestMessage, smsSyncMessage, weeklyMessage } from './messages'
 import { alreadySent, maybeCleanupPushLog, sendOnce } from './log'
 import { pushConfigured } from './send'
 import { runDueCampaigns } from './campaigns'
@@ -13,6 +14,9 @@ import { runDueCampaigns } from './campaigns'
  * - digest: 21:00–22:59, only while SMS wait for review
  * - bills:  09:00–11:59, reminders falling due tomorrow
  * - weekly: Sunday 20:00–23:59, the week's spending
+ * - sms_sync: 08:00–21:59, a silent wake-up for a phone that uploads bank SMS but
+ *   has sent none for SMS_SYNC.staleMs (a battery manager may have stopped Pika);
+ *   at most one per SMS_SYNC.everyMs per user (see smsSyncDue)
  *
  * Each pass also starts admin campaigns that are due (campaigns.ts); they run in
  * the background. Once a day it also deletes old push-log rows (log.ts).
@@ -26,6 +30,45 @@ export const WINDOWS = {
 
 const inWindow = (hour: number, w: { from: number; to: number }) => hour >= w.from && hour < w.to
 
+const HOUR_MS = 60 * 60_000
+
+export const SMS_SYNC = {
+  /** Local hours it may go out (no wake-ups at night). */
+  window: { from: 8, to: 22 },
+  /** The last upload is older than this. */
+  staleMs: 20 * HOUR_MS,
+  /** Users who uploaded within this long count as using SMS capture. */
+  activeMs: 30 * 24 * HOUR_MS,
+  /** At most one per this long per user. */
+  everyMs: 12 * HOUR_MS,
+} as const
+
+type Db = { drizzle: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: Record<string, unknown>[] }> } }
+
+/** Each user's latest captured-sms upload in the last SMS_SYNC.activeMs (by when it reached the server). */
+export async function lastSmsUploads(payload: Payload, now: Date): Promise<Map<string, Date>> {
+  const since = new Date(now.getTime() - SMS_SYNC.activeMs).toISOString()
+  const res = await (payload.db as unknown as Db).drizzle.execute(sql`
+    SELECT "user_id", MAX("created_at") AS "last" FROM "captured_sms"
+    WHERE "created_at" >= ${since}
+    GROUP BY "user_id"`)
+  return new Map(res.rows.map((r) => [String(r.user_id), new Date(String(r.last))]))
+}
+
+/**
+ * The send-once ids of the wake-up: one per SMS_SYNC.everyMs slot. A slot whose
+ * previous one also sent is skipped, so two wake-ups are at least everyMs apart
+ * (between 12 and 24 hours); a claim given back (nothing delivered) frees its slot.
+ */
+const smsSyncSlot = (now: Date) => Math.floor(now.getTime() / SMS_SYNC.everyMs)
+const smsSyncId = (slot: number) => `sms-sync-${slot}`
+
+async function smsSyncDue(payload: Payload, userId: string, lastUpload: Date | undefined, hour: number, now: Date) {
+  if (!lastUpload || now.getTime() - lastUpload.getTime() < SMS_SYNC.staleMs) return false
+  if (!inWindow(hour, SMS_SYNC.window)) return false
+  return !(await alreadySent(payload, userId, smsSyncId(smsSyncSlot(now) - 1)))
+}
+
 export type ScheduleReport = { userId: string; kind: string; id: string; sent: number }[]
 
 /** One pass over every user with a registered phone. Never throws for one user's failure. */
@@ -36,12 +79,16 @@ export async function runPushSchedule(payload: Payload, now = new Date()): Promi
   })
   if (campaigns.length) payload.logger.info(`Push campaigns started: ${campaigns.join(', ')}`)
   await maybeCleanupPushLog(payload, now)
+  const uploads = await lastSmsUploads(payload, now).catch((e) => {
+    payload.logger.warn(`SMS wake-up check failed: ${(e as Error).message}`)
+    return new Map<string, Date>()
+  })
   const devices = await payload.find({ collection: 'push-devices', pagination: false, depth: 0, select: { user: true } })
   const users = [...new Set(devices.docs.map((d) => String(typeof d.user === 'object' ? d.user?.id : d.user)).filter(Boolean))]
   const report: ScheduleReport = []
   for (const userId of users) {
     try {
-      report.push(...(await scheduleForUser(payload, userId, now)))
+      report.push(...(await scheduleForUser(payload, userId, now, uploads.get(userId))))
     } catch (e) {
       payload.logger.warn(`Push schedule failed for ${userId}: ${(e as Error).message}`)
     }
@@ -49,7 +96,7 @@ export async function runPushSchedule(payload: Payload, now = new Date()): Promi
   return report
 }
 
-async function scheduleForUser(payload: Payload, userId: string, now: Date): Promise<ScheduleReport> {
+async function scheduleForUser(payload: Payload, userId: string, now: Date, lastUpload?: Date): Promise<ScheduleReport> {
   const prefs = await loadPrefs(payload, userId)
   const clock = localClock(now, prefs.timezone)
   const out: ScheduleReport = []
@@ -82,6 +129,11 @@ async function scheduleForUser(payload: Payload, userId: string, now: Date): Pro
       const w = await weeklyContent(payload, userId, prefs.timezone, clock.date)
       return w.count > 0 ? weeklyMessage(userId, w, prefs.currency) : null
     })
+  }
+
+  // No setting: it shows nothing, and only phones that capture SMS get it.
+  if (await smsSyncDue(payload, userId, lastUpload, clock.hour, now)) {
+    await send(smsSyncId(smsSyncSlot(now)), async () => smsSyncMessage())
   }
   return out
 }

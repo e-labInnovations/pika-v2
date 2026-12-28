@@ -14,7 +14,7 @@ export const PushLog: CollectionConfig = {
   labels: { singular: 'Push log', plural: 'Push log' },
   admin: {
     useAsTitle: 'tag',
-    defaultColumns: ['createdAt', 'kind', 'title', 'user', 'status', 'devices', 'sent', 'failed', 'errorCodes'],
+    defaultColumns: ['createdAt', 'kind', 'title', 'user', 'status', 'devices', 'sent', 'failed', 'openedAt', 'errorCodes'],
     listSearchableFields: ['title', 'tag'],
     group: 'Push notifications',
     description: 'Every push sent: scheduled, triggered and campaigns. Read-only.',
@@ -56,6 +56,17 @@ export const PushLog: CollectionConfig = {
     /** Distinct FCM error codes, comma separated. */
     { name: 'errorCodes', type: 'text', admin: { readOnly: true } },
     { name: 'campaign', type: 'relationship', relationTo: 'push-campaigns', index: true, admin: { readOnly: true } },
+    /**
+     * First time the notification was tapped on a phone (POST /api/push/opened). Filter
+     * "Opened exists" in the list for the opened ones. Silent kinds (sms_sync) are never opened.
+     */
+    {
+      name: 'openedAt',
+      label: 'Opened',
+      type: 'date',
+      index: true,
+      admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+    },
     /**
      * `<userId>:<dedupe id>` while this row claims a send-once push (`…:digest-2026-12-28`);
      * cleared when the claim is given back for a retry.
