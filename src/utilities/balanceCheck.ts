@@ -1,4 +1,4 @@
-import type { Payload } from 'payload'
+import type { Payload, Where } from 'payload'
 import type { ParsedSms } from './sms/parse'
 
 export type BalanceCheck = {
@@ -84,91 +84,146 @@ export function compareCheckpoints(movements: Movement[], checkpoints: Checkpoin
   return { latest, lastMatchedAt, firstOffAt }
 }
 
-/**
- * Compares each account's latest bank-reported balance (from captured SMS) with Pika's
- * balance at that time. Accounts without any SMS balance are left out. `accounts`
- * limits the check to those accounts.
- */
-export async function checkBalances(payload: Payload, userId: string, accounts?: string[]): Promise<BalanceCheck[]> {
-  const sms = await payload.find({
-    collection: 'captured-sms',
-    where: {
-      and: [
-        { user: { equals: userId } },
-        accounts ? { account: { in: accounts } } : { account: { exists: true } },
-        { status: { not_equals: 'unparsed' } },
-      ],
-    },
-    sort: '-receivedAt',
-    limit: 1000,
+/** Captured SMS read per page while looking for the last balance that agreed. */
+const SMS_PAGE = 25
+/** At most this many SMS per account, as the check always read. */
+const MAX_SMS = 1000
+
+type Row = { id: string; status: string; parsed: ParsedSms; at: number }
+
+const toRow = (d: { id: unknown; status?: unknown; parsed?: unknown; receivedAt?: unknown }): Row | null => {
+  const parsed = d.parsed as ParsedSms | null
+  if (!parsed) return null
+  return { id: String(d.id), status: String(d.status), parsed, at: Date.parse(parsed.occurredAt ?? (d.receivedAt as string)) }
+}
+
+/** The user's accounts, when no list is given (the Balance check screen). */
+async function userAccounts(payload: Payload, userId: string): Promise<string[]> {
+  const res = await payload.find({
+    collection: 'accounts',
+    where: { user: { equals: userId } },
+    pagination: false,
     depth: 0,
-    select: { status: true, parsed: true, account: true, receivedAt: true },
+    select: { name: true },
   })
+  return res.docs.map((a) => String(a.id))
+}
 
-  type Row = { id: string; status: string; parsed: ParsedSms; at: number }
-  const byAccount = new Map<string, Row[]>()
-  for (const d of sms.docs) {
-    const parsed = d.parsed as ParsedSms | null
-    if (!parsed || !d.account) continue
-    const at = Date.parse(parsed.occurredAt ?? (d.receivedAt as string))
-    const account = String(d.account)
-    if (!byAccount.has(account)) byAccount.set(account, [])
-    byAccount.get(account)!.push({ id: String(d.id), status: d.status as string, parsed, at })
+/**
+ * Pika's movements on the account up to `until`: its transactions plus its pending SMS
+ * (counted as if confirmed). Later ones cannot change a balance at or before `until`.
+ */
+async function movementsUntil(payload: Payload, account: string, until: number, pending: Row[]): Promise<Movement[]> {
+  const before = { date: { less_than_equal: new Date(until).toISOString() } }
+  const [outgoing, incoming] = await Promise.all([
+    payload.find({
+      collection: 'transactions',
+      where: { and: [{ account: { equals: account } }, before] },
+      pagination: false,
+      depth: 0,
+      select: { type: true, amount: true, date: true },
+    }),
+    payload.find({
+      collection: 'transactions',
+      where: { and: [{ type: { equals: 'transfer' } }, { toAccount: { equals: account } }, before] },
+      pagination: false,
+      depth: 0,
+      select: { amount: true, date: true },
+    }),
+  ])
+  const movements: Movement[] = []
+  for (const tx of outgoing.docs) {
+    const amount = parseFloat(tx.amount as string) || 0
+    movements.push({ at: Date.parse(tx.date as string), delta: tx.type === 'income' ? amount : -amount })
   }
+  for (const tx of incoming.docs) {
+    movements.push({ at: Date.parse(tx.date as string), delta: parseFloat(tx.amount as string) || 0 })
+  }
+  for (const r of pending) {
+    const amount = parseFloat(r.parsed.amount) || 0
+    movements.push({ at: r.at, delta: r.parsed.type === 'income' ? amount : -amount })
+  }
+  return movements
+}
 
-  const results: BalanceCheck[] = []
-  for (const [account, rows] of byAccount) {
-    const checkpoints: Checkpoint[] = rows
+/**
+ * One account's check. Reads only this account's SMS, newest first a page at a time, and
+ * stops as soon as the answer is known: usually the latest balance agrees and one page is
+ * enough. When it disagrees, older pages are read until a balance that agreed (or the
+ * limits). Transactions are read only up to the newest SMS balance.
+ */
+async function checkAccount(payload: Payload, userId: string, account: string): Promise<BalanceCheck | null> {
+  const mine: Where[] = [{ user: { equals: userId } }, { account: { equals: account } }]
+  const pendingRes = await payload.find({
+    collection: 'captured-sms',
+    where: { and: [...mine, { status: { equals: 'pending' } }] },
+    sort: '-receivedAt',
+    limit: MAX_SMS,
+    depth: 0,
+    select: { status: true, parsed: true, receivedAt: true },
+  })
+  const pending = pendingRes.docs.map(toRow).filter((r): r is Row => r != null)
+
+  const rows: Row[] = []
+  let movements: Movement[] | null = null
+  let until = -Infinity
+  let result: ReturnType<typeof compareCheckpoints> | null = null
+  let checkpoints: Checkpoint[] = []
+  for (let page = 1; rows.length < MAX_SMS; page++) {
+    const res = await payload.find({
+      collection: 'captured-sms',
+      where: { and: [...mine, { status: { not_equals: 'unparsed' } }] },
+      sort: '-receivedAt',
+      limit: Math.min(SMS_PAGE, MAX_SMS - rows.length),
+      page,
+      depth: 0,
+      select: { status: true, parsed: true, receivedAt: true },
+    })
+    for (const d of res.docs) {
+      const r = toRow(d)
+      if (r) rows.push(r)
+    }
+    checkpoints = rows
       .filter((r) => r.parsed.balance != null)
       .slice(0, MAX_CHECKPOINTS)
       .map((r) => ({ at: r.at, balance: parseFloat(r.parsed.balance!), sms: r.id }))
-    if (!checkpoints.length) continue
-
-    const [outgoing, incoming] = await Promise.all([
-      payload.find({
-        collection: 'transactions',
-        where: { account: { equals: account } },
-        pagination: false,
-        depth: 0,
-        select: { type: true, amount: true, date: true },
-      }),
-      payload.find({
-        collection: 'transactions',
-        where: { and: [{ type: { equals: 'transfer' } }, { toAccount: { equals: account } }] },
-        pagination: false,
-        depth: 0,
-        select: { amount: true, date: true },
-      }),
-    ])
-
-    const movements: Movement[] = []
-    for (const tx of outgoing.docs) {
-      const amount = parseFloat(tx.amount as string) || 0
-      movements.push({ at: Date.parse(tx.date as string), delta: tx.type === 'income' ? amount : -amount })
+    if (checkpoints.length) {
+      const newest = Math.max(...checkpoints.map((c) => c.at)) + WINDOW_MS
+      if (!movements || newest > until) {
+        until = newest
+        movements = await movementsUntil(payload, account, until, pending)
+      }
+      result = compareCheckpoints(movements, checkpoints)
+      // Known once the latest agrees, or an older balance that agreed bounds the gap.
+      if (result.latest.matched || result.lastMatchedAt != null || checkpoints.length >= MAX_CHECKPOINTS) break
     }
-    for (const tx of incoming.docs) {
-      movements.push({ at: Date.parse(tx.date as string), delta: parseFloat(tx.amount as string) || 0 })
-    }
-    const pending = rows.filter((r) => r.status === 'pending')
-    for (const r of pending) {
-      const amount = parseFloat(r.parsed.amount) || 0
-      movements.push({ at: r.at, delta: r.parsed.type === 'income' ? amount : -amount })
-    }
-
-    const { latest, lastMatchedAt, firstOffAt } = compareCheckpoints(movements, checkpoints)
-    const top = checkpoints[0]
-    results.push({
-      account,
-      bankBalance: top.balance,
-      pikaBalance: round2(latest.pika),
-      difference: round2(top.balance - latest.pika),
-      matched: latest.matched,
-      asOf: new Date(top.at).toISOString(),
-      sms: top.sms,
-      lastMatchedAt: lastMatchedAt != null ? new Date(lastMatchedAt).toISOString() : null,
-      firstOffAt: firstOffAt != null ? new Date(firstOffAt).toISOString() : null,
-      pending: pending.length,
-    })
+    if (!res.hasNextPage) break
   }
-  return results
+  if (!result) return null
+
+  const { latest, lastMatchedAt, firstOffAt } = result
+  const top = checkpoints[0]
+  return {
+    account,
+    bankBalance: top.balance,
+    pikaBalance: round2(latest.pika),
+    difference: round2(top.balance - latest.pika),
+    matched: latest.matched,
+    asOf: new Date(top.at).toISOString(),
+    sms: top.sms,
+    lastMatchedAt: lastMatchedAt != null ? new Date(lastMatchedAt).toISOString() : null,
+    firstOffAt: firstOffAt != null ? new Date(firstOffAt).toISOString() : null,
+    pending: pending.length,
+  }
+}
+
+/**
+ * Compares each account's latest bank-reported balance (from captured SMS) with Pika's
+ * balance at that time. Accounts without any SMS balance are left out. `accounts`
+ * limits the check to those accounts (an SMS upload passes only the ones it touched).
+ */
+export async function checkBalances(payload: Payload, userId: string, accounts?: string[]): Promise<BalanceCheck[]> {
+  const ids = [...new Set(accounts ?? (await userAccounts(payload, userId)))]
+  const checks = await Promise.all(ids.map((a) => checkAccount(payload, userId, a)))
+  return checks.filter((c): c is BalanceCheck => c != null)
 }

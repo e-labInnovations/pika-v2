@@ -1,5 +1,6 @@
 import type { Payload } from 'payload'
-import { findSplitPaybackIds, paidByOf } from './calculatePersonBalance'
+import { classifyPaybacks, paidByOf } from './calculatePersonBalance'
+import { openSince, type LedgerItem } from './openSince'
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -25,6 +26,8 @@ export type PersonActivity = {
   highestTransaction: number
   lowestTransaction: number
   lastTransactionAt: string | null
+  /** When the oldest item still making up a non-zero balance happened (see utilities/openSince). */
+  openSince: string | null
 }
 
 export type MonthlyPeopleResult = {
@@ -94,12 +97,20 @@ export async function calculateMonthlyPeople(
   const lastTxAt: Record<string, string> = {}
   const personOf = (tx: (typeof allTimeTxResult.docs)[number]) =>
     typeof tx.person === 'string' ? tx.person : (tx.person as any)?.id
-  const splitPaybackIds = await findSplitPaybackIds(
+  // Links of paybacks (incomes and friend-paid expenses) too: they say which loan or share a payback settles.
+  const { splitPaybackIds, links } = await classifyPaybacks(
     payload,
     allTimeTxResult.docs
       .filter((tx) => tx.type === 'income' && personOf(tx))
       .map((tx) => ({ id: String(tx.id), person: String(personOf(tx)) })),
+    allTimeTxResult.docs
+      .filter((tx) => paidByOf(tx))
+      .map((tx) => ({ id: String(tx.id), person: String(paidByOf(tx)) })),
   )
+  // Every person's ledger, for how long their balance has been open.
+  const ledger: Record<string, LedgerItem[]> = {}
+  const addItem = (personId: string, tx: (typeof allTimeTxResult.docs)[number], effect: number) =>
+    (ledger[personId] ??= []).push({ transaction: String(tx.id), date: String(tx.date ?? ''), effect })
 
   for (const tx of allTimeTxResult.docs) {
     const personId = personOf(tx)
@@ -108,9 +119,15 @@ export async function calculateMonthlyPeople(
     const amount = parseFloat((tx.amount as string) || '0')
     if (!allTimeBalance[personId]) allTimeBalance[personId] = 0
     if (tx.type === 'income') {
-      if (!splitPaybackIds.has(String(tx.id))) allTimeBalance[personId] += amount
+      if (!splitPaybackIds.has(String(tx.id))) {
+        allTimeBalance[personId] += amount
+        addItem(personId, tx, amount)
+      }
     }
-    else if (tx.type === 'expense') allTimeBalance[personId] -= amount
+    else if (tx.type === 'expense') {
+      allTimeBalance[personId] -= amount
+      addItem(personId, tx, -amount)
+    }
 
     const date = tx.date as string
     if (date && (!lastTxAt[personId] || date > lastTxAt[personId])) {
@@ -125,6 +142,7 @@ export async function calculateMonthlyPeople(
       const sp = typeof s.person === 'string' ? s.person : (s.person as any)?.id
       if (!sp) continue
       allTimeBalance[sp] = (allTimeBalance[sp] ?? 0) - parseFloat(s.amount || '0')
+      addItem(sp, tx, -parseFloat(s.amount || '0'))
       const date = tx.date as string
       if (date && (!lastTxAt[sp] || date > lastTxAt[sp])) lastTxAt[sp] = date
     }
@@ -135,6 +153,7 @@ export async function calculateMonthlyPeople(
     const payer = paidByOf(tx)
     if (!payer) continue
     allTimeBalance[payer] = (allTimeBalance[payer] ?? 0) + parseFloat((tx.amount as string) || '0')
+    addItem(payer, tx, parseFloat((tx.amount as string) || '0'))
     const date = tx.date as string
     if (date && (!lastTxAt[payer] || date > lastTxAt[payer])) lastTxAt[payer] = date
   }
@@ -212,6 +231,7 @@ export async function calculateMonthlyPeople(
       highestTransaction: stats ? r(stats.hi) : 0,
       lowestTransaction: stats && stats.lo !== Infinity ? r(stats.lo) : 0,
       lastTransactionAt: lastTxAt[person.id as string] ?? null,
+      openSince: ledger[person.id as string] ? openSince(ledger[person.id as string], links) : null,
     }
   })
 

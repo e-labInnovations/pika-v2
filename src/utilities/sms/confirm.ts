@@ -4,6 +4,7 @@ import type { ParsedSms } from './parse'
 import { defaultNote, normPayee, payeeTokens, type SmsSuggestion } from './ingest'
 import { checkPartsTotal, type SmsPart } from './split'
 import { learnIdentifiers } from './accountLearning'
+import { linkRepayment } from './repayment'
 
 /** Fields the user may change before confirming. Anything omitted comes from the suggestion. */
 export type ConfirmOverrides = Partial<{
@@ -99,6 +100,14 @@ async function loadOwn(payload: Payload, user: User, id: string) {
   })
 }
 
+export type ConfirmResult = {
+  transaction: string
+  /** Purchase a refund was linked to (`returned`). */
+  linked: string | null
+  /** Loans/shares this credit was linked to as their repayment (`repaid`); see linkRepayment. */
+  repaid: string[]
+}
+
 /**
  * Turns a pending SMS into a transaction (source "sms", externalRef = bank ref) and
  * marks it confirmed. A Pluxee refund is also linked (`returned`) to the purchase it
@@ -110,7 +119,7 @@ export async function confirmCapturedSms(
   id: string,
   overrides: ConfirmOverrides = {},
   opts: SmsActionOptions = {},
-): Promise<{ transaction: string; linked: string | null }> {
+): Promise<ConfirmResult> {
   const sms = await loadOwn(payload, user, id)
   if (sms.status !== 'pending') throw new APIError(`This SMS is ${sms.status}, not pending.`, 409)
   const parsed = sms.parsed as ParsedSms | null
@@ -205,6 +214,15 @@ export async function confirmCapturedSms(
     }
   }
 
+  // A credit from someone who owes the user: link it to what it pays back, on an exact match.
+  let repaid: string[] = []
+  if (type === 'income' && person && !parsed.reversalOf) {
+    repaid = await linkRepayment(payload, user, { id: String(tx.id), person, amount: tx.amount as string }).catch((e) => {
+      payload.logger.warn(`Linking SMS repayment failed: ${(e as Error).message}`)
+      return []
+    })
+  }
+
   if (person) await learnPayee(payload, user, person, parsed.merchant)
 
   await payload.update({
@@ -216,7 +234,7 @@ export async function confirmCapturedSms(
     data: { status: 'confirmed', transaction: tx.id, account, autoUndone: false },
   })
   await learn()
-  return { transaction: String(tx.id), linked }
+  return { transaction: String(tx.id), linked, repaid }
 }
 
 /**
@@ -234,7 +252,7 @@ async function confirmSplit(
   parts: SmsPart[],
   overrides: ConfirmOverrides,
   opts: SmsActionOptions,
-): Promise<{ transaction: string; linked: string | null }> {
+): Promise<ConfirmResult> {
   const type = overrides.type ?? s.type ?? parsed.type
   if (type === 'transfer')
     throw new APIError("A transfer can't be split.", 400, { code: 'split_transfer' })
@@ -298,7 +316,7 @@ async function confirmSplit(
       autoUndone: false,
     } as any,
   })
-  return { transaction: created[0], linked: null }
+  return { transaction: created[0], linked: null, repaid: [] }
 }
 
 /**

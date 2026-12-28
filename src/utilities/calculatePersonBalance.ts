@@ -1,5 +1,6 @@
 import type { Payload } from 'payload'
 import { idOrNull } from './paidBy'
+import { ledgerItems, openSince, type LedgerLink } from './openSince'
 
 export type OpenShare = {
   transaction: string
@@ -20,6 +21,8 @@ export type PersonBalanceResult = {
   }
   /** Shared payments this person has not fully paid back yet, oldest first. */
   openShares: OpenShare[]
+  /** When the oldest item still making up a non-zero balance happened (see openSince). */
+  openSince: string | null
 }
 
 export type BalanceTx = {
@@ -86,7 +89,7 @@ export function sumPersonBalance(
   splitPaybackIds: ReadonlySet<string> = new Set(),
   shares: ShareEntry[] = [],
   paidFor: PaidForEntry[] = [],
-): Omit<PersonBalanceResult, 'totalTransactions' | 'openShares'> {
+): Omit<PersonBalanceResult, 'totalTransactions' | 'openShares' | 'openSince'> {
   let balance = 0
   let totalSpent = 0
   let totalReceived = 0
@@ -174,6 +177,8 @@ export type PersonLedger = {
   sharePaybacks: SharePayback[]
   shares: ShareEntry[]
   paidFor: PaidForEntry[]
+  /** `repaid`/`returned` links from the person's paybacks. */
+  links: LedgerLink[]
   /** Every transaction involving the person, once. */
   transactionIds: Set<string>
 }
@@ -206,7 +211,7 @@ export async function loadPersonLedger(payload: Payload, personId: string): Prom
   ])
 
   const incomes = result.docs.filter((tx) => tx.type === 'income')
-  const { splitPaybackIds, sharePaybacks } = await classifyPaybacks(
+  const { splitPaybackIds, sharePaybacks, links } = await classifyPaybacks(
     payload,
     incomes.map((tx) => ({ id: String(tx.id), person: personId, amount: tx.amount, date: tx.date as string })),
     paid.docs.map((tx) => ({ id: String(tx.id), person: personId, amount: tx.amount, date: tx.date as string })),
@@ -232,6 +237,7 @@ export async function loadPersonLedger(payload: Payload, personId: string): Prom
     sharePaybacks,
     shares,
     paidFor,
+    links,
     transactionIds: new Set([...result.docs, ...shared.docs, ...paid.docs].map((tx) => String(tx.id))),
   }
 }
@@ -245,6 +251,7 @@ export async function calculatePersonBalance(
     ...sumPersonBalance(l.tagged, l.splitPaybackIds, l.shares, l.paidFor),
     totalTransactions: l.transactionIds.size,
     openShares: computeOpenShares(l.shares, l.sharePaybacks),
+    openSince: openSince(ledgerItems(l), l.links),
   }
 }
 
@@ -292,8 +299,8 @@ export async function classifyPaybacks(
   payload: Payload,
   incomes: IncomeRef[],
   paidFor: IncomeRef[] = [],
-): Promise<{ splitPaybackIds: Set<string>; sharePaybacks: SharePayback[] }> {
-  const empty = { splitPaybackIds: new Set<string>(), sharePaybacks: [] as SharePayback[] }
+): Promise<{ splitPaybackIds: Set<string>; sharePaybacks: SharePayback[]; links: LedgerLink[] }> {
+  const empty = { splitPaybackIds: new Set<string>(), sharePaybacks: [] as SharePayback[], links: [] as LedgerLink[] }
   const fromIds = [...incomes, ...paidFor].map((i) => i.id)
   if (fromIds.length === 0) return empty
 
@@ -315,7 +322,10 @@ export async function classifyPaybacks(
     depth: 0,
     pagination: false,
   })
-  return sortPaybacks(incomes, paidFor, links.docs, targets.docs)
+  return {
+    ...sortPaybacks(incomes, paidFor, links.docs, targets.docs),
+    links: links.docs.map((l) => ({ from: idOf(l.from), to: idOf(l.to) })),
+  }
 }
 
 /** Old-style split paybacks among the given incomes. Used by the monthly people analytics. */

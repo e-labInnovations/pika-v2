@@ -95,5 +95,12 @@ export const People: CollectionConfig = {
       virtual: true,
       admin: { readOnly: true },
     },
+    {
+      // When the oldest item still making up a non-zero balance happened; null when settled.
+      name: 'openSince',
+      type: 'date',
+      virtual: true,
+      admin: { readOnly: true },
+    },
   ],
 }

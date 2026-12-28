@@ -233,6 +233,8 @@ const PersonActivityType = new GraphQLObjectType({
     highestTransaction: { type: new GraphQLNonNull(GraphQLFloat) },
     lowestTransaction: { type: new GraphQLNonNull(GraphQLFloat) },
     lastTransactionAt: { type: GraphQLString },
+    /** When the oldest item still making up a non-zero balance happened; null when settled. */
+    openSince: { type: GraphQLString },
   },
 })
 

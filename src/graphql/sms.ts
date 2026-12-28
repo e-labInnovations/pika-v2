@@ -1,4 +1,4 @@
-import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLScalarType, GraphQLString, Kind } from 'graphql'
+import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLScalarType, GraphQLString, Kind } from 'graphql'
 import {
   confirmCapturedSms,
   dismissCapturedSms,
@@ -22,6 +22,10 @@ const ConfirmSmsResultType = new GraphQLObjectType({
   fields: {
     transaction: { type: new GraphQLNonNull(GraphQLString), description: 'ID of the created transaction' },
     linked: { type: GraphQLString, description: 'Purchase a refund was linked to, if any' },
+    repaid: {
+      type: new GraphQLList(new GraphQLNonNull(GraphQLString)),
+      description: 'Loans/shares this credit was linked to as their repayment (exact match only); remove the link to undo',
+    },
   },
 })
 
