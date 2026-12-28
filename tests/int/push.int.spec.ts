@@ -52,7 +52,9 @@ process.env.FIREBASE_SERVICE_ACCOUNT = FAKE_KEY
 delete process.env.FIREBASE_SERVICE_ACCOUNT_FILE
 
 const { sendPush, resetPushClient, pushData, hasPushDevice } = await import('@/utilities/push/send')
-const { sendOnce, alreadySent } = await import('@/utilities/push/log')
+const { sendOnce, alreadySent, cleanupPushLog, maybeCleanupPushLog, resetPushLogCleanup, PUSH_LOG_HISTORY_DAYS, PUSH_LOG_CLAIM_DAYS } =
+  await import('@/utilities/push/log')
+const { sql } = await import('@payloadcms/db-postgres')
 const { splitTransaction } = await import('@/utilities/sms/split')
 const { signedImageUrl, verifyImageSignature, IMAGE_TTL_S } = await import('@/utilities/push/sign')
 const { runPushSchedule } = await import('@/utilities/push/schedule')
@@ -561,5 +563,46 @@ describe('Server push', () => {
     // Registering is seen at once (the cached "no phone" is forgotten).
     await call(pushRegisterHandler, { token: TOKEN('other-phone') }, other)
     expect(await hasPushDevice(payload, uid)).toBe(true)
+  }, 30_000)
+
+  it('deletes old history once a day, keeps send-once claims for longer', async () => {
+    const DAY = 24 * 60 * 60_000
+    const now = new Date()
+    const row = async (name: string, key: string | null, ageDays: number) => {
+      const r = await payload.create({
+        collection: 'push-log',
+        data: { user: other.id, kind: 'bills', tag: `clean-${name}-${stamp}`, status: 'sent', ...(key ? { key: `${other.id}:clean-${name}-${stamp}` } : {}) } as any,
+        depth: 0,
+      })
+      const at = new Date(now.getTime() - ageDays * DAY).toISOString()
+      await (payload.db as any).drizzle.execute(sql`UPDATE "push_log" SET "created_at" = ${at} WHERE "id" = ${r.id}`)
+      return String(r.id)
+    }
+    const left = async (ids: string[]) =>
+      (await payload.find({ collection: 'push-log', where: { id: { in: ids } }, depth: 0, pagination: false })).docs.map((d) => String(d.id))
+
+    const historyOld = await row('h-old', null, PUSH_LOG_HISTORY_DAYS + 1)
+    const historyNew = await row('h-new', null, PUSH_LOG_HISTORY_DAYS - 1)
+    const claimMid = await row('c-mid', 'k', PUSH_LOG_HISTORY_DAYS + 1)
+    const claimOld = await row('c-old', 'k', PUSH_LOG_CLAIM_DAYS + 1)
+
+    // The scheduler's pass cleans (first time), then not again within a day.
+    resetPushLogCleanup()
+    expect(await maybeCleanupPushLog(payload, now)).toBeGreaterThanOrEqual(2)
+    expect(new Set(await left([historyOld, historyNew, claimMid, claimOld]))).toEqual(new Set([historyNew, claimMid]))
+    expect(await alreadySent(payload, String(other.id), `clean-c-mid-${stamp}`)).toBe(true)
+
+    const again = await row('h-again', null, PUSH_LOG_HISTORY_DAYS + 5)
+    expect(await maybeCleanupPushLog(payload, new Date(now.getTime() + 60 * 60_000))).toBeNull()
+    expect(await left([again])).toEqual([again])
+    expect(await maybeCleanupPushLog(payload, new Date(now.getTime() + DAY + 60_000))).toBeGreaterThanOrEqual(1)
+    expect(await left([again])).toEqual([])
+
+    // Batches: more rows than one DELETE takes.
+    const many = await Promise.all(Array.from({ length: 30 }, (_, i) => row(`b${i}`, null, PUSH_LOG_HISTORY_DAYS + 2)))
+    expect(await cleanupPushLog(payload, now, 7)).toBeGreaterThanOrEqual(30)
+    expect(await left(many)).toEqual([])
+    await payload.delete({ collection: 'push-log', where: { id: { in: [historyNew, claimMid] } } })
+    resetPushLogCleanup()
   }, 30_000)
 })

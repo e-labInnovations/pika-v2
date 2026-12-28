@@ -11,14 +11,17 @@ import { signedImageUrl } from './sign'
  *
  * Never sent twice:
  * - the campaign is claimed by one atomic UPDATE … WHERE status IN (…) RETURNING
- *   (draft/scheduled/failed → sending), so two clicks, two ticks or a click racing the
- *   scheduler give one run;
+ *   (draft/scheduled/failed, or sent with failures → sending), so two clicks, two
+ *   ticks or a click racing the scheduler give one run;
  * - each user is a send-once claim in push-log (`campaign-<id>`), so a run resumed
- *   after a crash, or a failed campaign sent again, skips everyone already reached.
+ *   after a crash, or a campaign sent again for those it missed, skips everyone
+ *   already reached.
  *
  * A run goes on in the background: users in chunks, counters saved after each chunk
  * (which also shows the run is alive; one quiet for STALE_MS is resumed by the
- * scheduler).
+ * scheduler). The counters are always the whole campaign's, read back from push-log
+ * (each user's latest attempt), so a resumed or repeated run neither resets nor
+ * double-counts them.
  */
 
 /** In-app paths only, the app's own rule (PikaPush.PATH_PATTERN): "/", "/sms?x=1". No scheme, no "//host". */
@@ -37,20 +40,52 @@ const db = (payload: Payload) => payload.db as unknown as Db
 const idOf = (v: unknown): string | null =>
   v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
 
+export type ClaimFrom = 'draft' | 'scheduled' | 'failed' | 'sent'
+
 /**
- * Takes the campaign for one run: true for exactly one caller. A fresh run (from
- * draft, scheduled or failed) starts its counters at zero.
+ * Takes the campaign for one run: true for exactly one caller. `sent` is taken only
+ * while some phones failed (a passing FCM error gave their claim back), so "Send now"
+ * can reach them; the per-user claims keep everyone else from a second copy. The
+ * counters are left alone: the run reads them back from push-log.
  */
-export async function claimCampaign(payload: Payload, id: string, from: ('draft' | 'scheduled' | 'failed')[]): Promise<boolean> {
+export async function claimCampaign(payload: Payload, id: string, from: ClaimFrom[]): Promise<boolean> {
   if (!from.length) return false
   const statuses = sql.join(from.map((s) => sql`${s}`), sql`, `)
   const res = await db(payload).drizzle.execute(sql`
     UPDATE "push_campaigns"
-    SET "status" = 'sending', "updated_at" = now(), "sent_at" = NULL, "last_error" = NULL,
-        "targeted_users" = 0, "devices" = 0, "sent" = 0, "failed" = 0
+    SET "status" = 'sending', "updated_at" = now(), "last_error" = NULL
     WHERE "id" = ${id} AND "status" IN (${statuses})
+      AND ("status" <> 'sent' OR COALESCE("failed", 0) > 0)
     RETURNING "id"`)
   return res.rows.length === 1
+}
+
+type Totals = { devices: number; sent: number; failed: number }
+
+/**
+ * The campaign's counters from push-log: each user's latest attempt (a user retried
+ * after a passing error counts once, with the newer outcome).
+ */
+export async function campaignTotals(payload: Payload, id: string): Promise<Totals> {
+  const res = await db(payload).drizzle.execute(sql`
+    SELECT COALESCE(SUM("devices"), 0) AS "devices", COALESCE(SUM("sent"), 0) AS "sent", COALESCE(SUM("failed"), 0) AS "failed"
+    FROM (
+      SELECT DISTINCT ON ("user_id") "devices", "sent", "failed"
+      FROM "push_log"
+      WHERE "campaign_id" = ${id}
+      ORDER BY "user_id", "created_at" DESC
+    ) latest`)
+  const r = res.rows[0] ?? {}
+  return { devices: Number(r.devices ?? 0), sent: Number(r.sent ?? 0), failed: Number(r.failed ?? 0) }
+}
+
+/** Users in the audience now, plus any reached before who have since left it. */
+async function targetedUsers(payload: Payload, id: string, audience: string[]): Promise<number> {
+  const res = await db(payload).drizzle.execute(sql`
+    SELECT DISTINCT "user_id" FROM "push_log" WHERE "campaign_id" = ${id} AND "user_id" IS NOT NULL`)
+  const all = new Set(audience)
+  res.rows.forEach((r) => all.add(String(r.user_id)))
+  return all.size
 }
 
 /** Takes over a run that went quiet (the process died mid-send); keeps its counters. */
@@ -124,11 +159,7 @@ export async function runCampaign(payload: Payload, id: string): Promise<void> {
     if (!message.title || !message.body) throw new Error('Title and text are required.')
     const audience = await resolveAudience(payload, c)
     const users = await withPhones(payload, audience)
-    // A resumed run keeps what it counted before the stop.
-    let devices = c.devices ?? 0
-    let sent = c.sent ?? 0
-    let failed = c.failed ?? 0
-    await save(payload, id, { targetedUsers: audience.length })
+    await save(payload, id, { targetedUsers: await targetedUsers(payload, id, audience), ...(await campaignTotals(payload, id)) })
     if (!audience.length) throw new Error('Nobody matches this audience.')
     if (!users.length) throw new Error(`None of the ${audience.length} users has a phone registered.`)
 
@@ -142,18 +173,15 @@ export async function runCampaign(payload: Payload, id: string): Promise<void> {
           }),
         ),
       )
-      for (const r of results) {
-        // null: this user already got it (an earlier run).
-        if (!r) continue
-        devices += r.devices
-        sent += r.sent
-        failed += r.failed
-        r.errorCodes.forEach((x) => codes.add(x))
-      }
-      await save(payload, id, { devices, sent, failed })
+      // null: this user already got it (an earlier run).
+      for (const r of results) r?.errorCodes.forEach((x) => codes.add(x))
+      await save(payload, id, await campaignTotals(payload, id))
     }
-    const nothing = sent === 0 && failed > 0
+    const totals = await campaignTotals(payload, id)
+    const nothing = totals.sent === 0 && totals.failed > 0
     await save(payload, id, {
+      ...totals,
+      targetedUsers: await targetedUsers(payload, id, audience),
       status: nothing ? 'failed' : 'sent',
       sentAt: new Date().toISOString(),
       lastError: codes.size ? `FCM: ${[...codes].join(', ')}` : null,

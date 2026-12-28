@@ -23,7 +23,12 @@ const guard: CollectionBeforeChangeHook = async ({ data, originalDoc, operation,
   if (context.campaignSystem) return data
   const prev = (originalDoc?.status as string | undefined) ?? 'draft'
   if (operation === 'update' && (LOCKED as readonly string[]).includes(prev)) {
-    throw new APIError('This campaign was sent (or is sending) and can no longer be changed. Duplicate it to send again.', 400, null, true)
+    throw new APIError(
+      'This campaign was sent (or is sending) and can no longer be changed. Duplicate it to send a new one; if some phones failed, "Send now" retries just those.',
+      400,
+      null,
+      true,
+    )
   }
   const next = (data.status as string | undefined) ?? prev
   if (operation === 'create') {
@@ -47,8 +52,9 @@ const guard: CollectionBeforeChangeHook = async ({ data, originalDoc, operation,
 
 /**
  * POST /api/push-campaigns/:id/send  (admin)
- * Claims the campaign (draft, scheduled or failed → sending) and sends it in the
- * background; answers 202 at once. A second click finds it sending: 409.
+ * Claims the campaign (draft, scheduled, failed, or sent with failures → sending)
+ * and sends it in the background; answers 202 at once. A second click finds it
+ * sending: 409. Sent again, it reaches only users without a copy yet (per-user claims).
  */
 export const sendCampaignHandler: PayloadHandler = async (req) => {
   if (resolveUser(req.user)?.role !== 'admin') return Response.json({ errors: [{ message: 'Forbidden' }] }, { status: 403 })
@@ -58,8 +64,10 @@ export const sendCampaignHandler: PayloadHandler = async (req) => {
   if (!pushConfigured()) {
     return Response.json({ errors: [{ message: 'Push is not configured on this server (FIREBASE_SERVICE_ACCOUNT).' }] }, { status: 400 })
   }
-  if (!(await claimCampaign(req.payload, id, ['draft', 'scheduled', 'failed']))) {
-    return Response.json({ errors: [{ message: `This campaign is already ${campaign.status}.` }] }, { status: 409 })
+  if (!(await claimCampaign(req.payload, id, ['draft', 'scheduled', 'failed', 'sent']))) {
+    const message =
+      campaign.status === 'sent' ? 'This campaign already reached every phone it could.' : `This campaign is already ${campaign.status}.`
+    return Response.json({ errors: [{ message }] }, { status: 409 })
   }
   void startCampaignRun(req.payload, id)
   return Response.json({ ok: true, status: 'sending' }, { status: 202 })

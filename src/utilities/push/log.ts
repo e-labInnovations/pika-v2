@@ -1,4 +1,5 @@
 import type { Payload } from 'payload'
+import { sql } from '@payloadcms/db-postgres'
 import { sendPush, type PushMessage, type PushResult } from './send'
 
 /**
@@ -7,6 +8,7 @@ import { sendPush, type PushMessage, type PushResult } from './send'
  * - a row with a `key` is also a claim: "this (user, id) was sent". The key is
  *   unique, so creating it is the lock. Giving a claim back clears the key and
  *   keeps the row, so the attempt stays in the history.
+ * Old rows are deleted once a day by the scheduler (cleanupPushLog below).
  */
 
 const keyOf = (userId: string, id: string) => `${userId}:${id}`
@@ -91,4 +93,61 @@ export async function forgetSent(payload: Payload, userId: string, prefix: strin
   })
   const ids = found.docs.filter((d) => String(d.key).startsWith(start)).map((d) => d.id)
   if (ids.length) await payload.update({ collection: 'push-log', where: { id: { in: ids } }, data: { key: null }, depth: 0 })
+}
+
+// ---- cleanup ----------------------------------------------------------------
+
+/** History rows (no `key`) are kept this long. */
+export const PUSH_LOG_HISTORY_DAYS = 90
+/** Send-once claims (with a `key`) are kept this long: their ids (dates, weeks, campaigns) are long past by then. */
+export const PUSH_LOG_CLAIM_DAYS = 180
+/** The scheduler cleans at most once in this long. */
+export const PUSH_LOG_CLEANUP_EVERY_MS = 24 * 60 * 60_000
+const CLEANUP_BATCH = 1000
+const DAY_MS = 24 * 60 * 60_000
+
+type Db = { drizzle: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: Record<string, unknown>[] }> } }
+
+/**
+ * Deletes old push-log rows, in batches: history rows older than
+ * PUSH_LOG_HISTORY_DAYS, and claims older than PUSH_LOG_CLAIM_DAYS. A younger claim
+ * is never touched: it is what keeps a push from going out twice. Returns the count.
+ */
+export async function cleanupPushLog(payload: Payload, now = new Date(), batch = CLEANUP_BATCH): Promise<number> {
+  const history = new Date(now.getTime() - PUSH_LOG_HISTORY_DAYS * DAY_MS).toISOString()
+  const claims = new Date(now.getTime() - PUSH_LOG_CLAIM_DAYS * DAY_MS).toISOString()
+  const db = payload.db as unknown as Db
+  let total = 0
+  for (;;) {
+    const res = await db.drizzle.execute(sql`
+      DELETE FROM "push_log" WHERE "id" IN (
+        SELECT "id" FROM "push_log"
+        WHERE ("key" IS NULL AND "created_at" < ${history}) OR "created_at" < ${claims}
+        LIMIT ${batch}
+      )
+      RETURNING "id"`)
+    total += res.rows.length
+    if (res.rows.length < batch) return total
+  }
+}
+
+let lastCleanup: number | null = null
+
+/** cleanupPushLog at most once per PUSH_LOG_CLEANUP_EVERY_MS (the scheduler calls this every tick). Never throws. */
+export async function maybeCleanupPushLog(payload: Payload, now = new Date()): Promise<number | null> {
+  if (lastCleanup !== null && now.getTime() - lastCleanup < PUSH_LOG_CLEANUP_EVERY_MS) return null
+  lastCleanup = now.getTime()
+  try {
+    const n = await cleanupPushLog(payload, now)
+    if (n) payload.logger.info(`Push log: deleted ${n} old rows.`)
+    return n
+  } catch (e) {
+    payload.logger.warn(`Push log cleanup failed: ${(e as Error).message}`)
+    return null
+  }
+}
+
+/** Forget when the last cleanup ran (tests). */
+export function resetPushLogCleanup(): void {
+  lastCleanup = null
 }

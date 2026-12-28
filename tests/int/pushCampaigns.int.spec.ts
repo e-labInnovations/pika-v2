@@ -44,6 +44,7 @@ const { signedImageUrl } = await import('@/utilities/push/sign')
 const { runPushSchedule } = await import('@/utilities/push/schedule')
 const { balanceMessage } = await import('@/utilities/push/messages')
 const { resolveAudience, claimCampaign, runCampaign, waitForCampaignRuns, campaignPushId } = await import('@/utilities/push/campaigns')
+const { campaignPicture } = await import('@/utilities/push/campaignImage')
 const { pushRegisterHandler, pushImageHandler } = await import('@/endpoints/push')
 const { sendCampaignHandler } = await import('@/collections/PushCampaigns')
 
@@ -223,6 +224,45 @@ describe('Push campaigns and the push log', () => {
     // Locked once sent; the claim can't be taken again.
     await expect(payload.update({ collection: 'push-campaigns', id, user: admin, overrideAccess: false, data: { title: 'Changed' } })).rejects.toThrow(/Duplicate/)
     expect(await claimCampaign(payload, id, ['draft', 'scheduled', 'failed'])).toBe(false)
+    // Nobody missed it: not sendable again either.
+    expect(await claimCampaign(payload, id, ['sent'])).toBe(false)
+    expect((await call(sendCampaignHandler, { who: admin, routeParams: { id } })).status).toBe(409)
+  }, 30_000)
+
+  it('a sent campaign with failed phones can be sent again, to those only; counters stay whole', async () => {
+    // Bob's phone is down (a passing FCM error).
+    await call(pushRegisterHandler, { who: bob, body: { token: TOKEN('-bob-flaky') } })
+    await payload.delete({ collection: 'push-devices', where: { token: { equals: TOKEN('-bob-') } } })
+    try {
+      const c = await campaign({ title: 'Hello partial', users: [alice.id, bob.id] })
+      const id = String(c.id)
+      expect((await call(sendCampaignHandler, { who: admin, routeParams: { id } })).status).toBe(202)
+      await waitForCampaignRuns()
+      // Alice got it, so it counts as sent; Bob's claim was given back.
+      expect(await reload(id)).toMatchObject({ status: 'sent', targetedUsers: 2, devices: 2, sent: 1, failed: 1 })
+      expect(await alreadySent(payload, String(bob.id), campaignPushId(id))).toBe(false)
+      // Still locked for edits.
+      await expect(payload.update({ collection: 'push-campaigns', id, user: admin, overrideAccess: false, data: { title: 'Changed' } })).rejects.toThrow(/Send now/)
+
+      // Bob's phone is back: "Send now" again reaches Bob only.
+      await payload.delete({ collection: 'push-devices', where: { token: { equals: TOKEN('-bob-flaky') } } })
+      await call(pushRegisterHandler, { who: bob, body: { token: TOKEN('-bob-') } })
+      fcm.calls.length = 0
+      expect((await call(sendCampaignHandler, { who: admin, routeParams: { id } })).status).toBe(202)
+      await waitForCampaignRuns()
+      expect(toUser(alice)).toHaveLength(0)
+      expect(toUser(bob)).toHaveLength(1)
+      // The whole campaign: Bob's newer attempt replaces his failed one, Alice is not lost.
+      expect(await reload(id)).toMatchObject({ status: 'sent', targetedUsers: 2, devices: 2, sent: 2, failed: 0, lastError: null })
+      // Nothing left to retry.
+      expect((await call(sendCampaignHandler, { who: admin, routeParams: { id } })).status).toBe(409)
+      const log = await payload.find({ collection: 'push-log', where: { campaign: { equals: id } }, depth: 0, sort: 'createdAt' })
+      expect(log.docs.map((d) => d.status)).toEqual(expect.arrayContaining(['sent', 'failed', 'sent']))
+      expect(log.docs).toHaveLength(3)
+    } finally {
+      await payload.delete({ collection: 'push-devices', where: { token: { equals: TOKEN('-bob-flaky') } } })
+      await call(pushRegisterHandler, { who: bob, body: { token: TOKEN('-bob-') } })
+    }
   }, 30_000)
 
   it('a failed campaign sent again reaches only those it missed', async () => {
@@ -236,7 +276,8 @@ describe('Push campaigns and the push log', () => {
     await runCampaign(payload, id)
     expect(toUser(alice)).toHaveLength(0)
     expect(toUser(bob)).toHaveLength(1)
-    expect(await reload(id)).toMatchObject({ status: 'sent', sent: 1 })
+    // Counted for the whole campaign: Alice's earlier copy and Bob's.
+    expect(await reload(id)).toMatchObject({ status: 'sent', targetedUsers: 2, devices: 2, sent: 2, failed: 0 })
   }, 30_000)
 
   it('the scheduler sends scheduled campaigns once they are due, once', async () => {
@@ -255,11 +296,12 @@ describe('Push campaigns and the push log', () => {
     await waitForCampaignRuns()
     expect(toUser(alice).filter((c) => c.data.kind === 'announcement')).toHaveLength(1)
 
-    // A run that went quiet (process died while sending) is resumed, without repeats.
-    await payload.update({ collection: 'push-campaigns', id: later.id, data: { status: 'sending' }, context: { campaignSystem: true } })
+    // A run that went quiet (process died while sending) is resumed, without repeats;
+    // whatever the counters said before, they are read back from the log.
+    await payload.update({ collection: 'push-campaigns', id: later.id, data: { status: 'sending', sent: 7, devices: 9 }, context: { campaignSystem: true } })
     await runPushSchedule(payload, new Date(now.getTime() + 60 * 60_000))
     await waitForCampaignRuns()
-    expect(await reload(String(later.id))).toMatchObject({ status: 'sent', sent: 1 })
+    expect(await reload(String(later.id))).toMatchObject({ status: 'sent', targetedUsers: 1, devices: 1, sent: 1, failed: 0 })
   }, 30_000)
 
   it('serves the campaign picture as a signed JPEG, no auth header', async () => {
@@ -281,5 +323,28 @@ describe('Push campaigns and the push log', () => {
     const plain = await campaign({ title: 'Hello plain' })
     const noPic = signedImageUrl('campaign', 'campaign', String(plain.id))
     expect((await call(pushImageHandler, { url: noPic, routeParams: { file: 'campaign.jpg' } })).status).toBe(404)
+  }, 30_000)
+
+  it('draws a picture once for requests arriving together', async () => {
+    const png = await sharp({ create: { width: 1200, height: 600, channels: 3, background: { r: 10, g: 200, b: 90 } } })
+      .png()
+      .toBuffer()
+    const media = await payload.create({
+      collection: 'media',
+      user: admin,
+      data: { alt: 'campaign test 2' } as any,
+      file: { data: png, mimetype: 'image/png', name: `campaign-test2-${stamp}.png`, size: png.length },
+    })
+    try {
+      const c = await campaign({ title: 'Hello together', image: String(media.id) })
+      const [a, b, d] = await Promise.all([1, 2, 3].map(() => campaignPicture(payload, String(c.id))))
+      expect(a).toBeInstanceOf(Buffer)
+      // One drawing shared, not three decodes.
+      expect(b).toBe(a)
+      expect(d).toBe(a)
+      expect(await campaignPicture(payload, String(c.id))).toBe(a)
+    } finally {
+      await payload.delete({ collection: 'media', id: media.id })
+    }
   }, 30_000)
 })

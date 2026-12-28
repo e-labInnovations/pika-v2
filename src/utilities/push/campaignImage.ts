@@ -10,7 +10,10 @@ import { CAMPAIGN_IMAGE_TYPES } from './campaigns'
  * JPEG. The phone takes up to 4 MB; this stays far below.
  *
  * Every phone of the audience fetches it within minutes, so the last few are kept
- * in memory (keyed by the media file, so a changed picture is drawn again).
+ * in memory (keyed by the media file, so a changed picture is drawn again). The
+ * cache holds the drawing itself, not just its result: requests arriving together
+ * share one decode of the original (up to 20 MB) instead of each starting their own.
+ * A drawing that fails (or finds no file) is dropped, so the next request tries again.
  */
 
 export const CAMPAIGN_PICTURE_MAX = 1024
@@ -24,8 +27,13 @@ export async function toCampaignPicture(input: Buffer): Promise<Buffer> {
     .toBuffer()
 }
 
-const cache = new Map<string, Buffer>()
+const cache = new Map<string, Promise<Buffer | null>>()
 const CACHE_SIZE = 4
+
+async function draw(file: string): Promise<Buffer | null> {
+  const bytes = await readFile(file).catch(() => null)
+  return bytes ? toCampaignPicture(bytes) : null
+}
 
 /** The JPEG for campaign `id`, or null when it (or its picture) is gone. */
 export async function campaignPicture(payload: Payload, id: string): Promise<Buffer | null> {
@@ -42,10 +50,12 @@ export async function campaignPicture(payload: Payload, id: string): Promise<Buf
   // Where Payload's own file route reads it (local disk, upload.staticDir).
   const dir = payload.collections.media.config.upload?.staticDir || 'media'
   const file = path.resolve(dir, path.basename(String(media.filename)))
-  const bytes = await readFile(file).catch(() => null)
-  if (!bytes) return null
-  const out = await toCampaignPicture(bytes)
-  cache.set(key, out)
+  const drawing = draw(file)
+  const forget = () => {
+    if (cache.get(key) === drawing) cache.delete(key)
+  }
+  drawing.then((out) => out ?? forget(), forget)
+  cache.set(key, drawing)
   while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
-  return out
+  return drawing
 }

@@ -1,7 +1,7 @@
 import type { Payload } from 'payload'
 import { addDays, billsContent, digestContent, loadPrefs, localClock, weeklyContent, isoWeek } from './content'
 import { billsMessage, digestMessage, weeklyMessage } from './messages'
-import { alreadySent, sendOnce } from './log'
+import { alreadySent, maybeCleanupPushLog, sendOnce } from './log'
 import { pushConfigured } from './send'
 import { runDueCampaigns } from './campaigns'
 
@@ -15,7 +15,7 @@ import { runDueCampaigns } from './campaigns'
  * - weekly: Sunday 20:00–23:59, the week's spending
  *
  * Each pass also starts admin campaigns that are due (campaigns.ts); they run in
- * the background.
+ * the background. Once a day it also deletes old push-log rows (log.ts).
  */
 
 export const WINDOWS = {
@@ -35,6 +35,7 @@ export async function runPushSchedule(payload: Payload, now = new Date()): Promi
     return []
   })
   if (campaigns.length) payload.logger.info(`Push campaigns started: ${campaigns.join(', ')}`)
+  await maybeCleanupPushLog(payload, now)
   const devices = await payload.find({ collection: 'push-devices', pagination: false, depth: 0, select: { user: true } })
   const users = [...new Set(devices.docs.map((d) => String(typeof d.user === 'object' ? d.user?.id : d.user)).filter(Boolean))]
   const report: ScheduleReport = []
