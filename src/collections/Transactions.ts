@@ -1,5 +1,6 @@
 import type {
   CollectionAfterChangeHook,
+  CollectionAfterDeleteHook,
   CollectionBeforeChangeHook,
   CollectionBeforeDeleteHook,
   CollectionConfig,
@@ -14,6 +15,7 @@ import { userField } from '../fields'
 import { ValidationError, validations } from 'payload'
 import { scheduleTitleEmbedding, invalidateUserHistoryCache } from '../utilities/ai/user-history'
 import { applyPaidBy } from '../utilities/paidBy'
+import { isFromApp, queueBalanceCheck, queueTransactionPush } from '../utilities/push/triggers'
 
 /**
  * Validate the destination account for transfers
@@ -65,6 +67,49 @@ const afterChangeEmbedTitle: CollectionAfterChangeHook = ({
 
   // Schedule async — do not await. Errors are swallowed inside.
   scheduleTitleEmbedding(req.payload, doc.id, String(userId), doc.type, doc.title).catch(() => {})
+}
+
+const idOf = (v: unknown): string | null =>
+  v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
+
+/** Fields that move an account's balance. */
+const BALANCE_FIELDS = ['amount', 'type', 'date', 'account', 'toAccount', 'deletedAt'] as const
+
+/**
+ * Server push (utilities/push/triggers): a transaction added anywhere but the phone,
+ * and a balance that stops agreeing with the bank. Queued to run after the request,
+ * never awaited, never throws. `context.skipPush` turns both off (seeds, scripts).
+ */
+const afterChangePush: CollectionAfterChangeHook = ({ doc, previousDoc, operation, req, context }) => {
+  if (context?.skipPush) return
+  try {
+    const userId = idOf(doc.user)
+    if (!userId) return
+    if (operation === 'create' && !isFromApp(req, context) && doc.source !== 'sms' && doc.source !== 'import') {
+      queueTransactionPush(req.payload, userId, String(doc.id))
+    }
+    // The SMS pipeline's own changes are shown on the phone by its ingest call.
+    if (context?.fromApp) return
+    const moved =
+      operation === 'create' ||
+      BALANCE_FIELDS.some((f) => JSON.stringify(idOf(doc[f]) ?? doc[f] ?? null) !== JSON.stringify(idOf(previousDoc?.[f]) ?? previousDoc?.[f] ?? null))
+    if (moved) {
+      queueBalanceCheck(req.payload, userId, [
+        idOf(doc.account),
+        idOf(doc.toAccount),
+        idOf(previousDoc?.account),
+        idOf(previousDoc?.toAccount),
+      ])
+    }
+  } catch (e) {
+    req.payload.logger.warn(`Push trigger failed: ${(e as Error).message}`)
+  }
+}
+
+const afterDeletePush: CollectionAfterDeleteHook = ({ doc, req, context }) => {
+  if (context?.skipPush || context?.fromApp) return
+  const userId = idOf(doc?.user)
+  if (userId) queueBalanceCheck(req.payload, userId, [idOf(doc.account), idOf(doc.toAccount)])
 }
 
 const validateToAccount: CollectionBeforeChangeHook = async ({ data, operation, originalDoc }) => {
@@ -166,8 +211,9 @@ export const Transactions: CollectionConfig = {
   },
   hooks: {
     beforeChange: [extractPromptId, setUserOnCreate, validateToAccount, validateShares, validatePaidBy],
-    afterChange: [afterCreateLinkPrompt, afterChangeEmbedTitle],
+    afterChange: [afterCreateLinkPrompt, afterChangeEmbedTitle, afterChangePush],
     beforeDelete: [deleteDependents],
+    afterDelete: [afterDeletePush],
   },
   fields: [
     userField,

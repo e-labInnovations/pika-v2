@@ -562,7 +562,7 @@ export async function ingestSmsBatch(
       if (key && eligible(auto, parsed, suggestion, account) && (await isTrusted(payload, userId, key, suggestion))) {
         try {
           const user = (await payload.findByID({ collection: 'users', id: userId, depth: 0 })) as User
-          const { transaction } = await confirmCapturedSms(payload, user, String(doc.id))
+          const { transaction } = await confirmCapturedSms(payload, user, String(doc.id), {}, { fromApp: true })
           await payload.update({ collection: 'captured-sms', id: doc.id, data: { autoConfirmed: true } })
           const result: IngestResult = { ...base, status: 'auto', id: String(doc.id), transaction }
           results.push(result)

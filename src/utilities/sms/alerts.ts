@@ -71,6 +71,8 @@ export type BalanceAlert = {
   pikaBalance: string
   difference: string
   asOf: string
+  /** First disagreeing SMS since the last agreeing one: identifies this mismatch. */
+  firstOffAt: string | null
 }
 
 /**
@@ -98,6 +100,7 @@ export async function balanceAlerts(payload: Payload, userId: string, accountIds
         pikaBalance: c.pikaBalance.toFixed(2),
         difference: c.difference.toFixed(2),
         asOf: c.asOf,
+        firstOffAt: c.firstOffAt,
       }))
   } catch (e) {
     payload.logger.warn(`SMS balance check failed: ${(e as Error).message}`)

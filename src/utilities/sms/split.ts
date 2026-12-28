@@ -220,12 +220,17 @@ export async function splitSmsWithAI(
  * and source. Parts
  * add up to its amount. A transaction with friends' shares or a transfer can't be split.
  * If a part fails, the original is restored and the new parts deleted.
+ *
+ * `req`: the caller's request, when there is one. Its writes then carry the request's
+ * headers, so a split made on the phone (`x-pika-client: app`) doesn't push "Added in
+ * Pika" for each new part (utilities/push/triggers).
  */
 export async function splitTransaction(
   payload: Payload,
   user: User,
   id: string,
   parts: SmsPart[],
+  req?: PayloadRequest,
 ): Promise<{ transactions: string[] }> {
   const tx = await payload.findByID({ collection: 'transactions', id, depth: 0, user, overrideAccess: false })
   if (tx.type === 'transfer') throw new APIError("A transfer can't be split.", 400, { code: 'split_transfer' })
@@ -253,6 +258,7 @@ export async function splitTransaction(
       id,
       user,
       overrideAccess: false,
+      req,
       data: {
         title: first.title?.trim() || before.title,
         amount: first.amount,
@@ -267,6 +273,7 @@ export async function splitTransaction(
         collection: 'transactions',
         user,
         overrideAccess: false,
+        req,
         data: {
           title: p.title?.trim() || 'Transaction',
           amount: p.amount,
@@ -288,9 +295,9 @@ export async function splitTransaction(
       created.push(String(t.id))
     }
   } catch (e) {
-    for (const c of created) await payload.delete({ collection: 'transactions', id: c, user, overrideAccess: false }).catch(() => {})
+    for (const c of created) await payload.delete({ collection: 'transactions', id: c, user, overrideAccess: false, req }).catch(() => {})
     if (updated) {
-      await payload.update({ collection: 'transactions', id, user, overrideAccess: false, data: before as any }).catch(() => {})
+      await payload.update({ collection: 'transactions', id, user, overrideAccess: false, req, data: before as any }).catch(() => {})
     }
     throw e
   }

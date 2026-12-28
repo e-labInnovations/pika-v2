@@ -221,5 +221,18 @@ export const UserSettings: CollectionConfig = {
           'Your reply and the SMS go to the AI. "Add" confirms straight away when it has a category; otherwise a notification shows the result with an Add button.',
       },
     },
+    {
+      name: 'pushNotifications',
+      type: 'group',
+      label: 'Push notifications',
+      admin: { description: 'Notifications the server sends to your phone.' },
+      fields: [
+        { name: 'digest', type: 'checkbox', defaultValue: true, label: '9 pm reminder of SMS waiting for review' },
+        { name: 'bills', type: 'checkbox', defaultValue: true, label: 'Bills due tomorrow (9 am)' },
+        { name: 'balance', type: 'checkbox', defaultValue: true, label: 'Bank balance disagrees with Pika' },
+        { name: 'weekly', type: 'checkbox', defaultValue: true, label: 'Weekly summary (Sunday 8 pm)' },
+        { name: 'transactions', type: 'checkbox', defaultValue: true, label: 'Transactions added from the web, MCP or elsewhere' },
+      ],
+    },
   ],
 }

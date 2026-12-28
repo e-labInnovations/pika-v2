@@ -35,7 +35,7 @@ export const statementMutations = () => ({
     },
     resolve: async (_: unknown, args: { account: string; rows: ImportRow[] }, { req }: { req: any }) => {
       if (!req.user) throw new Error('Unauthorized')
-      return importStatementRows(req.payload, req.user, args.account, args.rows)
+      return importStatementRows(req.payload, req.user, args.account, args.rows, req)
     },
   },
 })

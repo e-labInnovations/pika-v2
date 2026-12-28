@@ -1,4 +1,4 @@
-import { APIError, type Payload } from 'payload'
+import { APIError, type Payload, type PayloadRequest } from 'payload'
 import type { User } from '@/payload-types'
 import { PdfPasswordError, pdfPages } from '../pdf'
 import type { ParsedSms } from '../sms/parse'
@@ -178,8 +178,17 @@ export type ImportRow = {
   particulars?: string | null
 }
 
-/** Creates transactions for the statement rows the user picked. */
-export async function importStatementRows(payload: Payload, user: User, account: string, rows: ImportRow[]): Promise<string[]> {
+/**
+ * Creates transactions for the statement rows the user picked. `req`: the caller's
+ * request, so the writes carry its headers (the phone's `x-pika-client: app`).
+ */
+export async function importStatementRows(
+  payload: Payload,
+  user: User,
+  account: string,
+  rows: ImportRow[],
+  req?: PayloadRequest,
+): Promise<string[]> {
   if (rows.length > 500) throw new APIError('Too many rows at once.', 400, undefined, true)
   await payload.findByID({ collection: 'accounts', id: account, depth: 0, user, overrideAccess: false })
   const ids: string[] = []
@@ -189,6 +198,7 @@ export async function importStatementRows(payload: Payload, user: User, account:
       collection: 'transactions',
       user,
       overrideAccess: false,
+      req,
       data: {
         title: r.title,
         amount: r.amount,

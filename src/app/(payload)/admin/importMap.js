@@ -20,6 +20,7 @@ import { TagPickerField as TagPickerField_538af7a9fcdf5e0a862b53977bec48d2 } fro
 import { CurrencyPickerField as CurrencyPickerField_0197c80b04e1f70e7ad1aa63a5049eee } from '@/components/admin/CurrencyPickerField'
 import { TimezonePickerField as TimezonePickerField_4a20e86b2e8e9db3486ec8b0b1659281 } from '@/components/admin/TimezonePickerField'
 import { ApiKeyField as ApiKeyField_2eaee1a2580d542d57c8ca674e3a4bbb } from '@/components/admin/ApiKeyField'
+import { default as default_719cd24d2ce064c8a60f7c78ca7dfb53 } from '@/components/admin/SendCampaignButton'
 import { DefaultModelPickerField as DefaultModelPickerField_0c0693807f4cf4263d94d2aab041855a } from '@/components/admin/DefaultModelPickerField'
 import { ModelRowLabel as ModelRowLabel_54f62fa3c7dd8176988b84c1f4f6b8e7 } from '@/components/admin/ModelRowLabel'
 import { EmbeddingBackfillField as EmbeddingBackfillField_7c3d7834ef0461a16d920bc343fd77d7 } from '@/components/admin/EmbeddingBackfillField'
@@ -35,6 +36,7 @@ import { default as default_a8c4f64dcd59e1609032d41fbe863af0 } from '@/component
 import { default as default_922394e949747574be9d04f245e7789b } from '@/components/admin/MonthlyCategoryWidget'
 import { default as default_0de3900a49037f8b99d084918f821448 } from '@/components/admin/MonthlyTagWidget'
 import { default as default_444390c3aed4c8b706182a2f32e57f62 } from '@/components/admin/MonthlyPeopleWidget'
+import { default as default_c34108bfbab49844dc31aa1baa021ad4 } from '@/components/admin/PushStatsWidget'
 import { default as default_01bbf8eb3c2c124af889f3c8d6d4a0f0 } from '@/components/admin/ReseedWidget'
 import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
 
@@ -61,6 +63,7 @@ export const importMap = {
   "@/components/admin/CurrencyPickerField#CurrencyPickerField": CurrencyPickerField_0197c80b04e1f70e7ad1aa63a5049eee,
   "@/components/admin/TimezonePickerField#TimezonePickerField": TimezonePickerField_4a20e86b2e8e9db3486ec8b0b1659281,
   "@/components/admin/ApiKeyField#ApiKeyField": ApiKeyField_2eaee1a2580d542d57c8ca674e3a4bbb,
+  "@/components/admin/SendCampaignButton#default": default_719cd24d2ce064c8a60f7c78ca7dfb53,
   "@/components/admin/DefaultModelPickerField#DefaultModelPickerField": DefaultModelPickerField_0c0693807f4cf4263d94d2aab041855a,
   "@/components/admin/ModelRowLabel#ModelRowLabel": ModelRowLabel_54f62fa3c7dd8176988b84c1f4f6b8e7,
   "@/components/admin/EmbeddingBackfillField#EmbeddingBackfillField": EmbeddingBackfillField_7c3d7834ef0461a16d920bc343fd77d7,
@@ -76,6 +79,7 @@ export const importMap = {
   "@/components/admin/MonthlyCategoryWidget#default": default_922394e949747574be9d04f245e7789b,
   "@/components/admin/MonthlyTagWidget#default": default_0de3900a49037f8b99d084918f821448,
   "@/components/admin/MonthlyPeopleWidget#default": default_444390c3aed4c8b706182a2f32e57f62,
+  "@/components/admin/PushStatsWidget#default": default_c34108bfbab49844dc31aa1baa021ad4,
   "@/components/admin/ReseedWidget#default": default_01bbf8eb3c2c124af889f3c8d6d4a0f0,
   "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1
 }

@@ -7,6 +7,7 @@ import { confirmCompleteSms, smsDigest } from '../utilities/sms/digest'
 import { confirmCapturedSms, dismissCapturedSms, undoAutoConfirmedSms, type ConfirmOverrides } from '../utilities/sms/confirm'
 import { replyToSms } from '../utilities/sms/reply'
 import { refineSms } from '../utilities/sms/refine'
+import { markBalanceAlertsSeen } from '../utilities/push/triggers'
 
 const MAX_BATCH = 200
 const unauthorized = () => Response.json({ errors: [{ message: 'Unauthorized' }] }, { status: 401 })
@@ -53,7 +54,10 @@ export const smsIngestHandler: PayloadHandler = async (req) => {
     const userId = String(req.user.id)
     const { results, balanceAccounts } = await ingestSmsBatch(req.payload, userId, messages)
     // Once per call, after every message is saved; never fails the ingest.
-    return Response.json({ results, balanceAlerts: await balanceAlerts(req.payload, userId, balanceAccounts) })
+    const alerts = await balanceAlerts(req.payload, userId, balanceAccounts)
+    // The phone shows these itself; server push must not repeat them.
+    await markBalanceAlertsSeen(req.payload, userId, alerts)
+    return Response.json({ results, balanceAlerts: alerts })
   } catch (e) {
     return errorResponse(e)
   }
@@ -65,7 +69,7 @@ export const smsConfirmHandler: PayloadHandler = async (req) => {
   let overrides: ConfirmOverrides = {}
   try { overrides = (await req.json?.()) ?? {} } catch { overrides = {} }
   try {
-    const result = await confirmCapturedSms(req.payload, req.user as User, String(req.routeParams?.id), overrides)
+    const result = await confirmCapturedSms(req.payload, req.user as User, String(req.routeParams?.id), overrides, { fromApp: true })
     return Response.json(result)
   } catch (e) {
     return errorResponse(e)
@@ -87,7 +91,7 @@ export const smsDismissHandler: PayloadHandler = async (req) => {
 export const smsUndoHandler: PayloadHandler = async (req) => {
   if (!req.user) return unauthorized()
   try {
-    await undoAutoConfirmedSms(req.payload, req.user as User, String(req.routeParams?.id))
+    await undoAutoConfirmedSms(req.payload, req.user as User, String(req.routeParams?.id), { fromApp: true })
     return Response.json({ ok: true })
   } catch (e) {
     return errorResponse(e)
