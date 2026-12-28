@@ -1,4 +1,5 @@
 import type { CollectionConfig } from 'payload'
+import { isAdminOrOwn } from '../access/isAdminOrOwn'
 import { ownRecordsOnly } from '../access/ownRecordsOnly'
 import { forgetPushDevices } from '../utilities/push/send'
 
@@ -19,7 +20,8 @@ export const PushDevices: CollectionConfig = {
   },
   access: {
     create: () => false,
-    read: ownRecordsOnly,
+    // Admins see every phone (campaign audiences, support); others only their own.
+    read: isAdminOrOwn,
     update: () => false,
     delete: ownRecordsOnly,
   },
