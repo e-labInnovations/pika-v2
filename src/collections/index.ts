@@ -18,6 +18,8 @@ import { TransactionLinks } from './TransactionLinks'
 import { Pages } from './Pages'
 import { CapturedSms } from './CapturedSms'
 import { Budgets } from './Budgets'
+import { PushDevices } from './PushDevices'
+import { PushLog } from './PushLog'
 
 export const collections = [
   Users,
@@ -37,4 +39,6 @@ export const collections = [
   AIPrompts,
   TransactionEmbeddings,
   OAuthAccounts,
+  PushDevices,
+  PushLog,
 ]

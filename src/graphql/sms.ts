@@ -90,7 +90,7 @@ export const smsMutations = () => ({
     resolve: async (_: unknown, args: { id: string; parts: SmsPart[] }, { req }: { req: any }) => {
       if (!req.user) throw new Error('Unauthorized')
       if (!Array.isArray(args.parts)) throw new Error('parts must be a list')
-      return (await splitTransaction(req.payload, req.user, args.id, args.parts)).transactions
+      return (await splitTransaction(req.payload, req.user, args.id, args.parts, req)).transactions
     },
   },
   /** mutation { splitTransactionWithAI(id: "…", text: "…") } — the AI's parts; nothing is saved. */
@@ -118,7 +118,7 @@ export const smsMutations = () => ({
     },
     resolve: async (_: unknown, args: { id: string; overrides?: ConfirmOverrides }, { req }: { req: any }) => {
       if (!req.user) throw new Error('Unauthorized')
-      return confirmCapturedSms(req.payload, req.user, args.id, args.overrides ?? {})
+      return confirmCapturedSms(req.payload, req.user, args.id, args.overrides ?? {}, { fromApp: true })
     },
   },
   /** mutation { dismissCapturedSms(id: "…") } */
@@ -150,7 +150,7 @@ export const smsMutations = () => ({
     args: { id: { type: new GraphQLNonNull(GraphQLString) } },
     resolve: async (_: unknown, args: { id: string }, { req }: { req: any }) => {
       if (!req.user) throw new Error('Unauthorized')
-      await undoAutoConfirmedSms(req.payload, req.user, args.id)
+      await undoAutoConfirmedSms(req.payload, req.user, args.id, { fromApp: true })
       return true
     },
   },

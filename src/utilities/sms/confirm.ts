@@ -24,8 +24,23 @@ export type ConfirmOverrides = Partial<{
   parts: SmsPart[]
 }>
 
-/** Writes here never need populated docs or account/person balances (each balance reads the whole history). */
+/**
+ * Writes here never need populated docs or account/person balances (each balance reads
+ * the whole history).
+ */
 const QUIET = { depth: 0, context: { skipBalance: true } } as const
+
+/**
+ * Who is acting. `fromApp`: the phone (its REST/GraphQL calls, auto-confirm during
+ * ingest, reply, "Add all") shows the result itself, so its transaction writes carry
+ * `context.fromApp` and skip server push (utilities/push/triggers). Other callers
+ * (MCP, web) leave it off, so a balance they move is still checked and pushed.
+ */
+export type SmsActionOptions = { fromApp?: boolean }
+
+/** QUIET, plus `fromApp` for the transaction writes when the phone is acting. */
+const quietTx = (opts: SmsActionOptions) =>
+  ({ depth: 0, context: { skipBalance: true, ...(opts.fromApp ? { fromApp: true } : {}) } }) as const
 
 const idOf = (v: unknown): string | null =>
   v == null ? null : String(typeof v === 'object' ? (v as { id: string }).id : v)
@@ -94,6 +109,7 @@ export async function confirmCapturedSms(
   user: User,
   id: string,
   overrides: ConfirmOverrides = {},
+  opts: SmsActionOptions = {},
 ): Promise<{ transaction: string; linked: string | null }> {
   const sms = await loadOwn(payload, user, id)
   if (sms.status !== 'pending') throw new APIError(`This SMS is ${sms.status}, not pending.`, 409)
@@ -112,7 +128,7 @@ export async function confirmCapturedSms(
   }
 
   if (parts.length) {
-    const result = await confirmSplit(payload, user, id, sms, parsed, s, parts, overrides)
+    const result = await confirmSplit(payload, user, id, sms, parsed, s, parts, overrides, opts)
     await learn()
     return result
   }
@@ -136,7 +152,7 @@ export async function confirmCapturedSms(
         : (s.person ?? null)
 
   const tx = await payload.create({
-    ...QUIET,
+    ...quietTx(opts),
     collection: 'transactions',
     user,
     overrideAccess: false,
@@ -217,6 +233,7 @@ async function confirmSplit(
   s: Partial<SmsSuggestion>,
   parts: SmsPart[],
   overrides: ConfirmOverrides,
+  opts: SmsActionOptions,
 ): Promise<{ transaction: string; linked: string | null }> {
   const type = overrides.type ?? s.type ?? parsed.type
   if (type === 'transfer')
@@ -235,7 +252,7 @@ async function confirmSplit(
   try {
     for (const [i, p] of parts.entries()) {
       const tx = await payload.create({
-        ...QUIET,
+        ...quietTx(opts),
         collection: 'transactions',
         user,
         overrideAccess: false,
@@ -261,7 +278,7 @@ async function confirmSplit(
   } catch (e) {
     for (const txId of created) {
       await payload
-        .delete({ ...QUIET, collection: 'transactions', id: txId, user, overrideAccess: false })
+        .delete({ ...quietTx(opts), collection: 'transactions', id: txId, user, overrideAccess: false })
         .catch(() => {})
     }
     throw e
@@ -292,6 +309,7 @@ export async function undoAutoConfirmedSms(
   payload: Payload,
   user: User,
   id: string,
+  opts: SmsActionOptions = {},
 ): Promise<void> {
   const sms = await loadOwn(payload, user, id)
   if (!sms.autoConfirmed || sms.status !== 'confirmed')
@@ -307,7 +325,7 @@ export async function undoAutoConfirmedSms(
   })
   if (tx)
     await payload.delete({
-      ...QUIET,
+      ...quietTx(opts),
       collection: 'transactions',
       id: tx,
       user,

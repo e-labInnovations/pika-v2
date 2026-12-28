@@ -100,7 +100,7 @@ async function confirmCompleteNow(payload: Payload, user: User): Promise<{ confi
   // Oldest first, like confirming them one by one as they came.
   for (const r of rows.reverse()) {
     try {
-      await confirmCapturedSms(payload, user, r.id)
+      await confirmCapturedSms(payload, user, r.id, {}, { fromApp: true })
       confirmed++
     } catch (e) {
       failed++

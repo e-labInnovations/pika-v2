@@ -85,6 +85,8 @@ export interface Config {
     'ai-prompts': AiPrompt;
     'transaction-embeddings': TransactionEmbedding;
     'oauth-accounts': OauthAccount;
+    'push-devices': PushDevice;
+    'push-log': PushLog;
     'payload-mcp-api-keys': PayloadMcpApiKey;
     'oauth-codes': OauthCode;
     'payload-kv': PayloadKv;
@@ -119,6 +121,8 @@ export interface Config {
     'ai-prompts': AiPromptsSelect<false> | AiPromptsSelect<true>;
     'transaction-embeddings': TransactionEmbeddingsSelect<false> | TransactionEmbeddingsSelect<true>;
     'oauth-accounts': OauthAccountsSelect<false> | OauthAccountsSelect<true>;
+    'push-devices': PushDevicesSelect<false> | PushDevicesSelect<true>;
+    'push-log': PushLogSelect<false> | PushLogSelect<true>;
     'payload-mcp-api-keys': PayloadMcpApiKeysSelect<false> | PayloadMcpApiKeysSelect<true>;
     'oauth-codes': OauthCodesSelect<false> | OauthCodesSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
@@ -292,6 +296,16 @@ export interface UserSetting {
    * Your reply and the SMS go to the AI. "Add" confirms straight away when it has a category; otherwise a notification shows the result with an Add button.
    */
   smsReplyAction?: ('add' | 'review') | null;
+  /**
+   * Notifications the server sends to your phone.
+   */
+  pushNotifications?: {
+    digest?: boolean | null;
+    bills?: boolean | null;
+    balance?: boolean | null;
+    weekly?: boolean | null;
+    transactions?: boolean | null;
+  };
   updatedAt: string;
   createdAt: string;
 }
@@ -747,6 +761,33 @@ export interface OauthAccount {
   createdAt: string;
 }
 /**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-devices".
+ */
+export interface PushDevice {
+  id: string;
+  user: string | User;
+  token: string;
+  platform?: string | null;
+  appVersion?: string | null;
+  lastSeenAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-log".
+ */
+export interface PushLog {
+  id: string;
+  user: string | User;
+  key: string;
+  kind: string;
+  tag?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
  * API keys control which collections, resources, tools, and prompts MCP clients can access
  *
  * This interface was referenced by `Config`'s JSON-Schema
@@ -1115,6 +1156,14 @@ export interface PayloadLockedDocument {
         value: string | OauthAccount;
       } | null)
     | ({
+        relationTo: 'push-devices';
+        value: string | PushDevice;
+      } | null)
+    | ({
+        relationTo: 'push-log';
+        value: string | PushLog;
+      } | null)
+    | ({
         relationTo: 'payload-mcp-api-keys';
         value: string | PayloadMcpApiKey;
       } | null)
@@ -1466,6 +1515,15 @@ export interface UserSettingsSelect<T extends boolean = true> {
   smsAutoConfirm?: T;
   smsAutoConfirmMaxAmount?: T;
   smsReplyAction?: T;
+  pushNotifications?:
+    | T
+    | {
+        digest?: T;
+        bills?: T;
+        balance?: T;
+        weekly?: T;
+        transactions?: T;
+      };
   updatedAt?: T;
   createdAt?: T;
 }
@@ -1528,6 +1586,31 @@ export interface OauthAccountsSelect<T extends boolean = true> {
   scope?: T;
   sub?: T;
   access_token?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-devices_select".
+ */
+export interface PushDevicesSelect<T extends boolean = true> {
+  user?: T;
+  token?: T;
+  platform?: T;
+  appVersion?: T;
+  lastSeenAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-log_select".
+ */
+export interface PushLogSelect<T extends boolean = true> {
+  user?: T;
+  key?: T;
+  kind?: T;
+  tag?: T;
   updatedAt?: T;
   createdAt?: T;
 }

@@ -108,7 +108,7 @@ export async function replyToSms(payload: Payload, user: User, id: string, text:
       tags: suggestion.tags,
       shares,
     }
-    const { transaction } = await confirmCapturedSms(payload, user, id, overrides)
+    const { transaction } = await confirmCapturedSms(payload, user, id, overrides, { fromApp: true })
     return { status: 'added', transaction, summary, ...(await card(false)) }
   }
 

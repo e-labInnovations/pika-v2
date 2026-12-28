@@ -1,5 +1,6 @@
 import { systemUser, categories, defaultTags, CategoryData } from '../constants/system';
 import { Payload } from "payload";
+import { startPushScheduler } from '../utilities/push/schedule'
 
 export const reseed = async (payload: Payload) => {
     // Find the system user
@@ -41,6 +42,11 @@ export const reseed = async (payload: Payload) => {
 }
 
 export const onInit = async (payload: Payload) => {
+    // Scheduled server push (9 pm digest, bills, weekly). Off in tests and builds.
+    // src/instrumentation.ts warms Payload up at process start, so this runs after a
+    // restart even with no traffic.
+    startPushScheduler(payload)
+
     // Wait for at least one real user to exist before seeding.
     // This preserves Payload's built-in "create first user" onboarding flow.
     const realUsers = await payload.find({
