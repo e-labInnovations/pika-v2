@@ -7,6 +7,7 @@ export const preventDeleteParentCategory: CollectionBeforeDeleteHook = async ({ 
     where: { parent: { equals: id } },
     limit: 1,
     depth: 0,
+    req,
   })
   if (result.totalDocs > 0) {
     throw new APIError(

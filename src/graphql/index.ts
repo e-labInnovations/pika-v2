@@ -12,6 +12,7 @@ import { searchQueries } from './search'
 import { categoryReviewQueries } from './categoryReview'
 import { personStatementQueries } from './personStatement'
 import { yearWrapQueries } from './yearWrap'
+import { cleanupMutations, cleanupQueries } from './cleanup'
 
 export const graphQLQueries = () => ({
   ...currencyQueries(),
@@ -25,10 +26,12 @@ export const graphQLQueries = () => ({
   ...categoryReviewQueries(),
   ...personStatementQueries(),
   ...yearWrapQueries(),
+  ...cleanupQueries(),
 })
 
 export const graphQLMutations = () => ({
   ...aiMutations(),
   ...smsMutations(),
   ...statementMutations(),
+  ...cleanupMutations(),
 })

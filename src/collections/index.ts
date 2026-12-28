@@ -21,6 +21,7 @@ import { Budgets } from './Budgets'
 import { PushDevices } from './PushDevices'
 import { PushLog } from './PushLog'
 import { PushCampaigns } from './PushCampaigns'
+import { DuplicateDismissals } from './DuplicateDismissals'
 
 export const collections = [
   Users,
@@ -43,4 +44,5 @@ export const collections = [
   PushDevices,
   PushLog,
   PushCampaigns,
+  DuplicateDismissals,
 ]

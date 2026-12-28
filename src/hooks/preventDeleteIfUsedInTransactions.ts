@@ -9,6 +9,7 @@ export const preventDeleteIfUsedInTransactions = (...fields: string[]): Collecti
       where: { or: fields.map((field) => ({ [field]: { equals: id } })) },
       limit: 1,
       depth: 0,
+      req,
     })
     if (result.totalDocs > 0) {
       throw new APIError(
