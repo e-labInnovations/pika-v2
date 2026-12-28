@@ -194,7 +194,7 @@ describe('Server push', () => {
     resetPushClient()
     try {
       const res = await sendPush(payload, String(user.id), { kind: 'bills', title: 't', body: 'b', tag: 'x', url: '/' })
-      expect(res).toEqual({ sent: 0, failed: 0, removed: 0, permanent: 0, skipped: 'no-credentials' })
+      expect(res).toEqual({ sent: 0, failed: 0, removed: 0, permanent: 0, devices: 0, errorCodes: ['no-credentials'], skipped: 'no-credentials' })
       expect(fcm.calls).toHaveLength(0)
     } finally {
       process.env.FIREBASE_SERVICE_ACCOUNT = FAKE_KEY
@@ -376,8 +376,14 @@ describe('Server push', () => {
     await flushPushTriggers()
     let balance = (await send()).filter((c) => c.data.kind === 'balance')
     expect(balance).toHaveLength(1)
-    expect(balance[0].data).toMatchObject({ tag: `balance-${acct}`, url: '/settings/accounts', title: 'Checked Bank: balance off by +₹200' })
-    expect(balance[0].data.body).toContain('Bank ₹1,000 · Pika ₹800')
+    expect(balance[0].data).toMatchObject({
+      tag: `balance-${acct}`,
+      url: '/settings/accounts',
+      title: 'Checked Bank: ₹200 missing in Pika',
+      body: 'An income is missing or an expense is extra. Tap to find it.',
+    })
+    // Never the account's balance, the bank's or Pika's.
+    for (const v of Object.values(balance[0].data)) expect(v).not.toMatch(/1,000|800/)
 
     // Another edit, same mismatch: no second push.
     const typo = await payload.find({ collection: 'transactions', where: { title: { equals: 'Typo' }, user: { equals: user.id } }, depth: 0 })
@@ -466,7 +472,7 @@ describe('Server push', () => {
     await flushPushTriggers()
     const balance = (await send()).filter((c) => c.data.kind === 'balance')
     expect(balance).toHaveLength(1)
-    expect(balance[0].data.title).toBe('Confirm Bank: balance off by +₹150')
+    expect(balance[0].data.title).toBe('Confirm Bank: ₹150 missing in Pika')
   }, 30_000)
 
   it('pushes a mismatch again after it was fixed, even from the same bank SMS', async () => {
@@ -497,7 +503,7 @@ describe('Server push', () => {
     await flushPushTriggers()
     const balance = (await send()).filter((c) => c.data.kind === 'balance')
     expect(balance).toHaveLength(2)
-    expect(balance[1].data.title).toBe('Again Bank: balance off by +₹70')
+    expect(balance[1].data.title).toBe('Again Bank: ₹70 missing in Pika')
   }, 30_000)
 
   it('keeps the claim on errors a retry would repeat, gives it back on passing ones', async () => {

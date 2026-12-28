@@ -87,6 +87,7 @@ export interface Config {
     'oauth-accounts': OauthAccount;
     'push-devices': PushDevice;
     'push-log': PushLog;
+    'push-campaigns': PushCampaign;
     'payload-mcp-api-keys': PayloadMcpApiKey;
     'oauth-codes': OauthCode;
     'payload-kv': PayloadKv;
@@ -123,6 +124,7 @@ export interface Config {
     'oauth-accounts': OauthAccountsSelect<false> | OauthAccountsSelect<true>;
     'push-devices': PushDevicesSelect<false> | PushDevicesSelect<true>;
     'push-log': PushLogSelect<false> | PushLogSelect<true>;
+    'push-campaigns': PushCampaignsSelect<false> | PushCampaignsSelect<true>;
     'payload-mcp-api-keys': PayloadMcpApiKeysSelect<false> | PayloadMcpApiKeysSelect<true>;
     'oauth-codes': OauthCodesSelect<false> | OauthCodesSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
@@ -148,6 +150,7 @@ export interface Config {
     'monthly-categories': MonthlyCategoriesWidget;
     'monthly-tags': MonthlyTagsWidget;
     'monthly-people': MonthlyPeopleWidget;
+    'push-stats': PushStatsWidget;
     reseed: ReseedWidget;
     collections: CollectionsWidget;
   };
@@ -775,15 +778,65 @@ export interface PushDevice {
   createdAt: string;
 }
 /**
+ * Every push sent: scheduled, triggered and campaigns. Read-only.
+ *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "push-log".
  */
 export interface PushLog {
   id: string;
   user: string | User;
-  key: string;
-  kind: string;
+  kind: 'digest' | 'bills' | 'balance' | 'weekly' | 'transaction' | 'announcement';
   tag?: string | null;
+  title?: string | null;
+  status?: ('sent' | 'failed' | 'no-devices' | 'pending' | 'skipped') | null;
+  devices?: number | null;
+  sent?: number | null;
+  failed?: number | null;
+  errorCodes?: string | null;
+  campaign?: (string | null) | PushCampaign;
+  key?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Send a notification to some users, a role or everyone. Save, then "Send now", or schedule it.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-campaigns".
+ */
+export interface PushCampaign {
+  id: string;
+  title: string;
+  body: string;
+  /**
+   * Optional. Shown big when the notification is expanded (2:1 looks best).
+   */
+  image?: (string | null) | Media;
+  /**
+   * In-app path opened on tap: / (home), /sms, /transactions, /settings/reminders…
+   */
+  url: string;
+  audience: 'users' | 'role' | 'all';
+  users?: (string | User)[] | null;
+  role?: ('user' | 'admin') | null;
+  /**
+   * Scheduled: sent by the scheduler (every 5 minutes) once "Scheduled at" has passed.
+   */
+  status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
+  scheduledAt?: string | null;
+  /**
+   * Users in the audience.
+   */
+  targetedUsers?: number | null;
+  /**
+   * Phones the push was offered to.
+   */
+  devices?: number | null;
+  sent?: number | null;
+  failed?: number | null;
+  sentAt?: string | null;
+  lastError?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1162,6 +1215,10 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'push-log';
         value: string | PushLog;
+      } | null)
+    | ({
+        relationTo: 'push-campaigns';
+        value: string | PushCampaign;
       } | null)
     | ({
         relationTo: 'payload-mcp-api-keys';
@@ -1608,9 +1665,39 @@ export interface PushDevicesSelect<T extends boolean = true> {
  */
 export interface PushLogSelect<T extends boolean = true> {
   user?: T;
-  key?: T;
   kind?: T;
   tag?: T;
+  title?: T;
+  status?: T;
+  devices?: T;
+  sent?: T;
+  failed?: T;
+  errorCodes?: T;
+  campaign?: T;
+  key?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-campaigns_select".
+ */
+export interface PushCampaignsSelect<T extends boolean = true> {
+  title?: T;
+  body?: T;
+  image?: T;
+  url?: T;
+  audience?: T;
+  users?: T;
+  role?: T;
+  status?: T;
+  scheduledAt?: T;
+  targetedUsers?: T;
+  devices?: T;
+  sent?: T;
+  failed?: T;
+  sentAt?: T;
+  lastError?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -1935,6 +2022,16 @@ export interface MonthlyTagsWidget {
  * via the `definition` "monthly-people_widget".
  */
 export interface MonthlyPeopleWidget {
+  data?: {
+    [k: string]: unknown;
+  };
+  width: 'medium' | 'large' | 'x-large' | 'full';
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "push-stats_widget".
+ */
+export interface PushStatsWidget {
   data?: {
     [k: string]: unknown;
   };

@@ -20,6 +20,7 @@ import { CapturedSms } from './CapturedSms'
 import { Budgets } from './Budgets'
 import { PushDevices } from './PushDevices'
 import { PushLog } from './PushLog'
+import { PushCampaigns } from './PushCampaigns'
 
 export const collections = [
   Users,
@@ -41,4 +42,5 @@ export const collections = [
   OAuthAccounts,
   PushDevices,
   PushLog,
+  PushCampaigns,
 ]

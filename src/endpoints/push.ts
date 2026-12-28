@@ -1,5 +1,6 @@
 import type { PayloadHandler } from 'payload'
-import { IMAGE_KINDS, verifyImageSignature, type ImageKind } from '../utilities/push/sign'
+import { IMAGE_EXT, IMAGE_KINDS, verifyImageSignature, type ImageKind } from '../utilities/push/sign'
+import { campaignPicture } from '../utilities/push/campaignImage'
 import { balanceContent, billsContent, digestContent, loadPrefs, parseDateKey, weeklyContent } from '../utilities/push/content'
 
 const unauthorized = () => Response.json({ errors: [{ message: 'Unauthorized' }] }, { status: 401 })
@@ -72,14 +73,16 @@ export const pushUnregisterHandler: PayloadHandler = async (req) => {
 }
 
 /**
- * GET /api/push/image/<kind>.png?u=&k=&exp=&sig=
+ * GET /api/push/image/<kind>.png?u=&k=&exp=&sig=  (campaign: campaign.jpg)
  * The picture of a push notification. No auth header (the phone fetches it like any
  * image): the signed query is the permission. Data is read live for user `u`.
  */
 export const pushImageHandler: PayloadHandler = async (req) => {
   const file = String(req.routeParams?.file ?? '')
-  const kind = file.endsWith('.png') ? file.slice(0, -4) : ''
-  if (!(IMAGE_KINDS as readonly string[]).includes(kind)) return Response.json({ error: 'Not found' }, { status: 404 })
+  const dot = file.lastIndexOf('.')
+  const kind = file.slice(0, dot)
+  if (!(IMAGE_KINDS as readonly string[]).includes(kind) || file.slice(dot + 1) !== IMAGE_EXT[kind as ImageKind])
+    return Response.json({ error: 'Not found' }, { status: 404 })
 
   const q = req.url ? new URL(req.url).searchParams : new URLSearchParams()
   const [u, k, exp, sig] = ['u', 'k', 'exp', 'sig'].map((n) => q.get(n) ?? '')
@@ -89,6 +92,14 @@ export const pushImageHandler: PayloadHandler = async (req) => {
   try {
     // Imported here: satori/resvg load only when a picture is drawn. Each image is
     // drawn in full before it is returned (`await`), so a render error lands below.
+    if (kind === 'campaign') {
+      const picture = await campaignPicture(req.payload, k)
+      if (!picture) return Response.json({ error: 'Not found' }, { status: 404 })
+      return new Response(new Uint8Array(picture), {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=3600' },
+      })
+    }
     const img = await import('../utilities/push/images')
     const prefs = await loadPrefs(req.payload, u)
     switch (kind as ImageKind) {
@@ -110,6 +121,7 @@ export const pushImageHandler: PayloadHandler = async (req) => {
         return await img.weeklyImage(await weeklyContent(req.payload, u, prefs.timezone, k), prefs.currency)
       }
     }
+    return Response.json({ error: 'Not found' }, { status: 404 })
   } catch (e) {
     req.payload.logger.error(`Push image ${kind} failed: ${(e as Error).message}`)
     return Response.json({ error: 'Could not draw the picture' }, { status: 500 })

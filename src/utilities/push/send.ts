@@ -15,7 +15,8 @@ import type { Messaging } from 'firebase-admin/messaging'
  * notification, so the FCM `data` map below is the whole contract with the phone.
  */
 
-export type PushKind = 'digest' | 'bills' | 'balance' | 'weekly' | 'transaction'
+export const PUSH_KINDS = ['digest', 'bills', 'balance', 'weekly', 'transaction', 'announcement'] as const
+export type PushKind = (typeof PUSH_KINDS)[number]
 
 export type PushMessage = {
   kind: PushKind
@@ -38,7 +39,18 @@ export type PushResult = {
   removed: number
   /** Failures that will fail the same way again (bad message, wrong project): not worth a retry. */
   permanent: number
+  /** Phones (tokens) the message was offered to. */
+  devices: number
+  /** Distinct FCM error codes of the failures (`no-credentials` when push is off). */
+  errorCodes: string[]
   skipped?: 'no-credentials' | 'no-devices'
+}
+
+export type SendOptions = {
+  /** Update this push-log row (a sendOnce claim) instead of adding one. */
+  logId?: string | null
+  /** The admin campaign this push belongs to. */
+  campaign?: string | null
 }
 
 const TTL_MS: Record<PushKind, number> = {
@@ -47,6 +59,7 @@ const TTL_MS: Record<PushKind, number> = {
   bills: 12 * 60 * 60_000,
   balance: 12 * 60 * 60_000,
   weekly: 12 * 60 * 60_000,
+  announcement: 24 * 60 * 60_000,
 }
 
 /**
@@ -169,18 +182,56 @@ export function pushData(message: PushMessage): Record<string, string> {
   return data
 }
 
+/** push-log status of one attempt. */
+export function attemptStatus(r: PushResult): 'sent' | 'failed' | 'no-devices' {
+  if (r.skipped === 'no-devices') return 'no-devices'
+  return r.sent > 0 ? 'sent' : 'failed'
+}
+
 /**
- * Sends `message` to every phone the user registered. Never throws: a failure is
- * logged and counted. Tokens FCM reports as unregistered/invalid are deleted.
+ * Writes the attempt to push-log: who, which kind, the title, the outcome and FCM's
+ * error codes. Never the FCM tokens, never the body text. Never throws.
  */
-export async function sendPush(payload: Payload, userId: string, message: PushMessage): Promise<PushResult> {
+async function recordAttempt(payload: Payload, userId: string, message: PushMessage, r: PushResult, opts: SendOptions) {
+  const data = {
+    user: userId,
+    kind: message.kind,
+    tag: message.tag,
+    title: message.title.slice(0, 200),
+    status: attemptStatus(r),
+    devices: r.devices,
+    sent: r.sent,
+    failed: r.failed,
+    errorCodes: r.errorCodes.join(', ') || null,
+    ...(opts.campaign ? { campaign: opts.campaign } : {}),
+  }
+  try {
+    if (opts.logId) await payload.update({ collection: 'push-log', id: opts.logId, data, depth: 0 })
+    else await payload.create({ collection: 'push-log', data, depth: 0 })
+  } catch (e) {
+    payload.logger.warn(`Push log for ${message.tag} failed: ${(e as Error).message}`)
+  }
+}
+
+/**
+ * Sends `message` to every phone the user registered, and logs the attempt in
+ * push-log. Never throws: a failure is logged and counted. Tokens FCM reports as
+ * unregistered/invalid are deleted.
+ */
+export async function sendPush(payload: Payload, userId: string, message: PushMessage, opts: SendOptions = {}): Promise<PushResult> {
+  const result = await deliver(payload, userId, message)
+  await recordAttempt(payload, userId, message, result, opts)
+  return result
+}
+
+async function deliver(payload: Payload, userId: string, message: PushMessage): Promise<PushResult> {
   const fcm = await messaging(payload)
   if (!fcm) {
     if (!warned) {
       warned = true
       payload.logger.info('Push: FIREBASE_SERVICE_ACCOUNT(_FILE) not set; push notifications are off.')
     }
-    return { sent: 0, failed: 0, removed: 0, permanent: 0, skipped: 'no-credentials' }
+    return { sent: 0, failed: 0, removed: 0, permanent: 0, devices: 0, errorCodes: ['no-credentials'], skipped: 'no-credentials' }
   }
 
   const devices = await payload.find({
@@ -191,7 +242,7 @@ export async function sendPush(payload: Payload, userId: string, message: PushMe
     select: { token: true },
   })
   const tokens = devices.docs.map((d) => String(d.token)).filter(Boolean)
-  if (!tokens.length) return { sent: 0, failed: 0, removed: 0, permanent: 0, skipped: 'no-devices' }
+  if (!tokens.length) return { sent: 0, failed: 0, removed: 0, permanent: 0, devices: 0, errorCodes: [], skipped: 'no-devices' }
 
   try {
     const res = await fcm.sendEachForMulticast({
@@ -208,17 +259,20 @@ export async function sendPush(payload: Payload, userId: string, message: PushMe
       )
     }
     let permanent = 0
+    const codes = new Set<string>()
     for (const r of res.responses) {
       if (r.success || !r.error) continue
+      codes.add(r.error.code)
       if (FINAL_ERROR.has(r.error.code)) permanent++
       if (!DEAD_TOKEN.has(r.error.code) || r.error.code === 'messaging/mismatched-credential')
         payload.logger.warn(`Push ${message.tag} failed: ${r.error.code} ${r.error.message}`)
     }
-    return { sent: res.successCount, failed: res.failureCount, removed: dead.length, permanent }
+    return { sent: res.successCount, failed: res.failureCount, removed: dead.length, permanent, devices: tokens.length, errorCodes: [...codes] }
   } catch (e) {
     // The whole call failed: a refused message (final) or a network/server error (retry).
-    const final = FINAL_ERROR.has(errorCode(e))
-    payload.logger.warn(`Push ${message.tag} failed: ${errorCode(e) || ''} ${(e as Error).message}`.replace(/\s+/g, ' '))
-    return { sent: 0, failed: tokens.length, removed: 0, permanent: final ? tokens.length : 0 }
+    const code = errorCode(e)
+    const final = FINAL_ERROR.has(code)
+    payload.logger.warn(`Push ${message.tag} failed: ${code || ''} ${(e as Error).message}`.replace(/\s+/g, ' '))
+    return { sent: 0, failed: tokens.length, removed: 0, permanent: final ? tokens.length : 0, devices: tokens.length, errorCodes: [code || 'error'] }
   }
 }

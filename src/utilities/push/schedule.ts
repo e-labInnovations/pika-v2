@@ -3,6 +3,7 @@ import { addDays, billsContent, digestContent, loadPrefs, localClock, weeklyCont
 import { billsMessage, digestMessage, weeklyMessage } from './messages'
 import { alreadySent, sendOnce } from './log'
 import { pushConfigured } from './send'
+import { runDueCampaigns } from './campaigns'
 
 /**
  * Scheduled pushes, in each user's timezone. Runs every 5 minutes; each kind has a
@@ -12,6 +13,9 @@ import { pushConfigured } from './send'
  * - digest: 21:00–22:59, only while SMS wait for review
  * - bills:  09:00–11:59, reminders falling due tomorrow
  * - weekly: Sunday 20:00–23:59, the week's spending
+ *
+ * Each pass also starts admin campaigns that are due (campaigns.ts); they run in
+ * the background.
  */
 
 export const WINDOWS = {
@@ -26,6 +30,11 @@ export type ScheduleReport = { userId: string; kind: string; id: string; sent: n
 
 /** One pass over every user with a registered phone. Never throws for one user's failure. */
 export async function runPushSchedule(payload: Payload, now = new Date()): Promise<ScheduleReport> {
+  const campaigns = await runDueCampaigns(payload, now).catch((e) => {
+    payload.logger.warn(`Push campaigns check failed: ${(e as Error).message}`)
+    return []
+  })
+  if (campaigns.length) payload.logger.info(`Push campaigns started: ${campaigns.join(', ')}`)
   const devices = await payload.find({ collection: 'push-devices', pagination: false, depth: 0, select: { user: true } })
   const users = [...new Set(devices.docs.map((d) => String(typeof d.user === 'object' ? d.user?.id : d.user)).filter(Boolean))]
   const report: ScheduleReport = []

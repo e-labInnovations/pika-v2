@@ -134,35 +134,29 @@ export function billsImage(b: BillsContent, currency: string): Promise<Response>
   )
 }
 
-function Stat({ label, value, color }: { label: string; value: string; color?: string }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', background: C.card, borderRadius: 20, padding: '24px 28px', width: 290 }}>
-      <div style={{ display: 'flex', fontSize: 26, color: C.muted }}>{label}</div>
-      <div style={{ display: 'flex', fontSize: 34, fontWeight: 700, marginTop: 8, whiteSpace: 'nowrap', color: color ?? C.text }}>{value}</div>
-    </div>
-  )
-}
-
+/**
+ * The mismatch only: never the bank's or Pika's balance (see balanceWords in
+ * messages.ts). The difference, big, and what to look for.
+ */
 export function balanceImage(c: BalanceContent, currency: string): Promise<Response> {
   const diff = c.difference
+  const amount = imgMoney(Math.abs(diff), currency)
+  const headline = c.matched ? 'Matches the bank' : diff > 0 ? 'missing in Pika' : 'extra in Pika'
+  const hint = c.matched
+    ? 'Pika agrees with the bank again.'
+    : diff > 0
+      ? 'An income is missing or an expense is extra. Tap to find it.'
+      : 'An expense is missing or an income is extra. Tap to find it.'
+  const color = c.matched ? C.green : C.red
   return png(
-    <Frame label="Balance check" title={c.account.name} accent={c.matched ? C.green : C.red}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
-        <Stat label="Bank says" value={imgMoney(c.bankBalance, currency)} />
-        <Stat label="Pika says" value={imgMoney(c.pikaBalance, currency)} />
-        <Stat
-          label="Difference"
-          value={`${diff > 0 ? '+' : ''}${imgMoney(diff, currency)}`}
-          color={c.matched ? C.green : C.red}
-        />
+    <Frame label="Balance check" title={c.account.name} accent={color}>
+      <div style={{ display: 'flex', alignItems: 'baseline', marginTop: 6 }}>
+        {c.matched ? null : (
+          <div style={{ display: 'flex', fontSize: 96, fontWeight: 700, color, marginRight: 24, whiteSpace: 'nowrap' }}>{amount}</div>
+        )}
+        <div style={{ display: 'flex', fontSize: c.matched ? 64 : 44, fontWeight: 700, color: c.matched ? color : C.text }}>{headline}</div>
       </div>
-      <div style={{ display: 'flex', fontSize: 28, color: C.muted, marginTop: 36 }}>
-        {c.matched
-          ? 'Pika agrees with the bank again.'
-          : diff > 0
-            ? 'An income is missing in Pika, or an expense is extra.'
-            : 'An expense is missing in Pika, or an income is extra.'}
-      </div>
+      <div style={{ display: 'flex', fontSize: 30, color: C.muted, marginTop: 28 }}>{hint}</div>
     </Frame>,
   )
 }

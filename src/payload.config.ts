@@ -74,6 +74,7 @@ export default buildConfig({
         { widgetSlug: 'monthly-categories', width: 'large' },
         { widgetSlug: 'monthly-tags', width: 'large' },
         { widgetSlug: 'monthly-people', width: 'full' },
+        { widgetSlug: 'push-stats', width: 'large' },
         { widgetSlug: 'collections', width: 'full' },
         { widgetSlug: 'reseed', width: 'small' },
       ]) as any,
@@ -111,6 +112,12 @@ export default buildConfig({
         {
           slug: 'monthly-people',
           Component: '@/components/admin/MonthlyPeopleWidget#default',
+          minWidth: 'medium',
+          maxWidth: 'full',
+        },
+        {
+          slug: 'push-stats',
+          Component: '@/components/admin/PushStatsWidget#default',
           minWidth: 'medium',
           maxWidth: 'full',
         },

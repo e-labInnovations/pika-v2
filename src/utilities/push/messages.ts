@@ -15,8 +15,6 @@ import {
  * picture is a bonus); `tag` lets a newer one replace the old on the phone.
  */
 
-const sign = (n: number) => (n > 0 ? '+' : n < 0 ? '-' : '')
-
 export function digestMessage(userId: string, date: DateKey, d: DigestContent): PushMessage {
   const lines = d.items.map((i) => `${i.title} ${i.type === 'income' ? '+' : ''}${money(i.amount, d.currency)}`)
   const more = d.pending > d.items.length ? `\n+${d.pending - d.items.length} more` : ''
@@ -52,16 +50,25 @@ export function billsMessage(userId: string, b: BillsContent, currency: string):
   }
 }
 
+/**
+ * "₹200 missing in Pika" / "₹200 extra in Pika": the mismatch only. An account's
+ * balance (the bank's or Pika's) is never put in a notification: it shows on the lock
+ * screen, where the app itself hides balances behind a tap.
+ * `difference` is bank − Pika: positive means Pika has too little.
+ */
+export function balanceWords(difference: number, currency: string): { headline: string; hint: string } {
+  const amount = money(Math.abs(difference), currency)
+  return difference > 0
+    ? { headline: `${amount} missing in Pika`, hint: 'An income is missing or an expense is extra. Tap to find it.' }
+    : { headline: `${amount} extra in Pika`, hint: 'An expense is missing or an income is extra. Tap to find it.' }
+}
+
 export function balanceMessage(userId: string, c: BalanceContent, currency: string): PushMessage {
-  const diff = c.difference
-  const hint =
-    diff > 0
-      ? `Pika is ${money(diff, currency)} short: an income is missing or an expense is extra.`
-      : `Pika is ${money(-diff, currency)} over: an expense is missing or an income is extra.`
+  const { headline, hint } = balanceWords(c.difference, currency)
   return {
     kind: 'balance',
-    title: `${c.account.name}: balance off by ${sign(diff)}${money(Math.abs(diff), currency)}`,
-    body: `Bank ${money(c.bankBalance, currency)} · Pika ${money(c.pikaBalance, currency)}. ${hint}`,
+    title: `${c.account.name}: ${headline}`,
+    body: hint,
     tag: `balance-${c.account.id}`,
     url: '/settings/accounts',
     image: signedImageUrl('balance', userId, c.account.id),

@@ -6,10 +6,22 @@ import crypto from 'crypto'
  * PAYLOAD_SECRET, valid for 24 hours.
  *
  *   GET /api/push/image/<kind>.png?u=<userId>&k=<key>&exp=<unix>&sig=<hex>
+ *
+ * `campaign` is an admin campaign's uploaded picture (u = "campaign", k = the
+ * campaign id), served as JPEG: media itself stays private.
  */
 
-export const IMAGE_KINDS = ['digest', 'bills', 'balance', 'weekly'] as const
+export const IMAGE_KINDS = ['digest', 'bills', 'balance', 'weekly', 'campaign'] as const
 export type ImageKind = (typeof IMAGE_KINDS)[number]
+
+/** File extension of each kind's picture: drawn ones are PNG, photos JPEG. */
+export const IMAGE_EXT: Record<ImageKind, 'png' | 'jpg'> = {
+  digest: 'png',
+  bills: 'png',
+  balance: 'png',
+  weekly: 'png',
+  campaign: 'jpg',
+}
 
 export const IMAGE_TTL_S = 24 * 60 * 60
 
@@ -27,7 +39,7 @@ export function signedImageUrl(kind: ImageKind, userId: string, key: string, now
   const exp = Math.floor(now / 1000) + IMAGE_TTL_S
   const q = new URLSearchParams({ u: userId, k: key, exp: String(exp), sig: imageSignature(kind, userId, key, exp) })
   const base = (process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:3333').replace(/\/+$/, '')
-  return `${base}/api/push/image/${kind}.png?${q.toString()}`
+  return `${base}/api/push/image/${kind}.${IMAGE_EXT[kind]}?${q.toString()}`
 }
 
 export type VerifyResult = { ok: true } | { ok: false; reason: 'bad-signature' | 'expired' | 'invalid' }
