@@ -89,6 +89,8 @@ export async function calculateMonthlyPeople(
       limit: 0,
       pagination: false,
       depth: 0,
+      // Only what the balances and ledgers below read (not joins like outgoingLinks).
+      select: { type: true, amount: true, date: true, person: true, paidBy: true, shares: true },
     }),
   ])
 
