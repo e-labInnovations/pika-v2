@@ -26,7 +26,16 @@ export type BoardRow = {
   shares: { person: string; amount: number }[]
 }
 
-export type BoardCategory = { id: string; name: string; parent: string | null; icon: string | null; color: string | null }
+export type BoardCategory = {
+  id: string
+  name: string
+  parent: string | null
+  icon: string | null
+  /** Icon colour (often white). */
+  color: string | null
+  /** Tile colour: what charts should draw the category with. */
+  bgColor?: string | null
+}
 
 export type BoardReminder = {
   title: string
@@ -323,7 +332,13 @@ export function computeInsightsBoard(input: BoardInput) {
   const catThen = compare ? sumByCategory(inCompare) : null
   const catInfo = (id: string | null) => {
     const cat = id ? catById.get(id) : undefined
-    return { id, name: cat?.name ?? 'Uncategorized', icon: cat?.icon ?? null, color: cat?.color ?? null }
+    return {
+      id,
+      name: cat?.name ?? 'No category',
+      icon: cat?.icon ?? null,
+      color: cat?.color ?? null,
+      bgColor: cat?.bgColor ?? null,
+    }
   }
   const categories = [...catNow]
     .map(([id, b]) => ({
@@ -637,6 +652,7 @@ export async function insightsBoard(
         parent: idOf(cat.parent),
         icon: cat.icon ?? null,
         color: cat.color ?? null,
+        bgColor: cat.bgColor ?? null,
       })
     }
     want = [...new Set([...categories.values()].map((x) => x.parent).filter((x): x is string => !!x && !categories.has(x)))]

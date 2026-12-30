@@ -120,8 +120,8 @@ describe('computeInsightsBoard', () => {
 
   it('rolls categories up to the top level, with movers', () => {
     expect(b.categories).toEqual([
-      { id: 'food', name: 'Food', icon: 'utensils', color: '#f00', amount: 700, count: 2, compareAmount: 1000 },
-      { id: 'groceries', name: 'Groceries', icon: 'cart', color: '#0f0', amount: 100, count: 1, compareAmount: 200 },
+      { id: 'food', name: 'Food', icon: 'utensils', color: '#f00', bgColor: null, amount: 700, count: 2, compareAmount: 1000 },
+      { id: 'groceries', name: 'Groceries', icon: 'cart', color: '#0f0', bgColor: null, amount: 100, count: 1, compareAmount: 200 },
     ])
     expect(b.movers).toEqual([{ id: 'food', name: 'Food', amount: 700, compareAmount: 1000, diff: -300 }])
   })
